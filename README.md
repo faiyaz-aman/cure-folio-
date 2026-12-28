@@ -1,0 +1,24 @@
+# Carefolio
+
+Mobile-first prescription digitization and patient record MVP with a role-scoped staff portal.
+
+> **Demo / Safety Notice:** English-language **synthetic demo data only**. This project does **not** claim clinical validation or regulatory compliance. Never place real patient data in fixtures, logs, analytics, or service-worker caches.
+
+## Architecture
+
+- **Web App & Server Processing (`apps/web/`):** Next.js (App Router), TypeScript (strict), Tailwind CSS, Radix UI, TanStack Query, Zod.
+  - **OCR & Parsing:** Direct server-side `@google/genai` (`gemini-2.5-flash`) with Structured Outputs (`responseSchema`) triggered immediately upon upload (`POST /api/prescriptions` and `POST /api/prescriptions/[id]/ocr`).
+  - **Reminders Cron:** `GET`/`POST /api/cron/reminders` protected by `CRON_SECRET` (for Vercel Cron or Supabase `pg_cron`).
+- **Database / Auth / Storage (`supabase/`):** Supabase PostgreSQL, Auth, private Storage bucket (`prescription-scans`), Row-Level Security (RLS), committed SQL migrations.
+
+## Local Web Commands
+
+```powershell
+cd apps/web
+npm.cmd install
+npm.cmd run dev          # Starts Next.js dev server at http://localhost:3000
+npm.cmd run typecheck    # TypeScript strict check (tsc --noEmit)
+npm.cmd run lint         # ESLint check
+npm.cmd run test         # Vitest unit/component tests
+npm.cmd run build        # Production build verification
+```

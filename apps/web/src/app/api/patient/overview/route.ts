@@ -1,6 +1,32 @@
 import { NextResponse } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
+function localDateKey(iso: string, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date(iso));
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+function formatShortLocalTime(iso: string, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
 /**
  * Returns live RLS-scoped Patient Overview data for the signed-in patient.
  */
@@ -43,6 +69,7 @@ export async function GET() {
 
   const [
     { data: instances },
+    { data: intakeEvents },
     { data: pendingRx },
     { data: nextAppt },
     { data: latestInteraction },
@@ -50,11 +77,19 @@ export async function GET() {
   ] = await Promise.all([
     supabase
       .from("reminder_instances")
-      .select("id, due_at, status, schedule_id")
+      .select(
+        "id, due_at, status, schedule_id, reminder_schedules(medications(medication_name, strength_value, strength_unit, dose_value, dose_unit, frequency, original_directions, verification_state))",
+      )
       .eq("patient_id", patient.id)
       .in("status", ["pending", "claimed", "sent"])
       .order("due_at", { ascending: true })
-      .limit(10),
+      .limit(50),
+    supabase
+      .from("reminder_intake_events")
+      .select("reminder_instance_id, recorded_at")
+      .eq("patient_id", patient.id)
+      .order("recorded_at", { ascending: false })
+      .limit(50),
     supabase
       .from("prescriptions")
       .select("id, reference_code, scan_type, created_at")
@@ -94,24 +129,81 @@ export async function GET() {
     .slice(0, 2)
     .toUpperCase();
 
+  const timeZone = profile?.timezone || "UTC";
+  const nowIso = new Date().toISOString();
+  const todayKey = localDateKey(nowIso, timeZone);
+
+  const takenByInstance = new Map<string, string>();
+  for (const ev of intakeEvents ?? []) {
+    if (!takenByInstance.has(ev.reminder_instance_id)) {
+      takenByInstance.set(
+        ev.reminder_instance_id,
+        formatShortLocalTime(ev.recorded_at, timeZone),
+      );
+    }
+  }
+
+  const allInstances = [...(instances ?? [])].sort((a, b) =>
+    a.due_at.localeCompare(b.due_at),
+  );
+  const todaysInstances = allInstances.filter(
+    (inst) => localDateKey(inst.due_at, timeZone) === todayKey,
+  );
+  const displayInstances =
+    todaysInstances.length > 0 ? todaysInstances : allInstances.slice(0, 10);
+
   return NextResponse.json({
     overview: {
       patientId: patient.id,
       patientFirstName: firstName,
       patientFullName: fullName,
       patientInitials: initials || "PT",
-      timeZone: profile?.timezone || "UTC",
-      asOfIso: new Date().toISOString(),
+      timeZone,
+      asOfIso: nowIso,
       dataSource: "supabase",
-      reminders: (instances ?? []).map((inst) => ({
-        id: inst.id,
-        scheduledAtIso: inst.due_at,
-        medicationLabel: "Scheduled medication",
-        directionsSummary: `Reminder status: ${inst.status}`,
-        deliveryState: inst.status === "sent" ? "delivered" : "scheduled",
-        verificationState: "clinician_verified",
-        takenAtLabel: null,
-      })),
+      reminders: displayInstances.map((inst) => {
+        const sched = Array.isArray(inst.reminder_schedules)
+          ? inst.reminder_schedules[0]
+          : inst.reminder_schedules;
+        const medRaw = sched && "medications" in sched ? sched.medications : null;
+        const med = (Array.isArray(medRaw) ? medRaw[0] : medRaw) as {
+          medication_name?: string | null;
+          strength_value?: string | null;
+          strength_unit?: string | null;
+          dose_value?: string | null;
+          dose_unit?: string | null;
+          frequency?: string | null;
+          original_directions?: string | null;
+          verification_state?: string | null;
+        } | null;
+
+        const medName = med?.medication_name?.trim() || "Scheduled medication";
+        const strength = [med?.strength_value, med?.strength_unit]
+          .filter(Boolean)
+          .join(" ");
+        const dose = [med?.dose_value, med?.dose_unit].filter(Boolean).join(" ");
+        const freq = med?.frequency?.trim() || "";
+        const directionsParts = [
+          dose ? `Take ${dose}` : null,
+          freq || null,
+        ].filter(Boolean);
+
+        return {
+          id: inst.id,
+          scheduledAtIso: inst.due_at,
+          medicationLabel: strength ? `${medName} ${strength}` : medName,
+          directionsSummary:
+            directionsParts.join(" · ") ||
+            med?.original_directions ||
+            `Reminder status: ${inst.status}`,
+          deliveryState: inst.status === "sent" ? "delivered" : "scheduled",
+          verificationState:
+            med?.verification_state === "clinician_verified"
+              ? "clinician_verified"
+              : "unverified",
+          takenAtLabel: takenByInstance.get(inst.id) ?? null,
+        };
+      }),
       pendingReviews: (pendingRx ?? []).map((rx) => ({
         id: rx.id,
         referenceCode: rx.reference_code || `Rx ${rx.id.slice(0, 6)}`,

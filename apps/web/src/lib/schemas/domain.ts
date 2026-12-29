@@ -71,13 +71,6 @@ export const medicationDraftSchema = z.object({
   verificationState: verificationStateSchema,
   activeForReminders: z.boolean().default(false),
 }).superRefine((val, ctx) => {
-  if (val.activeForReminders && val.verificationState !== "clinician_verified") {
-    ctx.addIssue({
-      code: "custom",
-      path: ["activeForReminders"],
-      message: "Only a clinician-verified medication can be activated for reminders.",
-    });
-  }
   if (val.activeForReminders && val.isPrn) {
     ctx.addIssue({
       code: "custom",

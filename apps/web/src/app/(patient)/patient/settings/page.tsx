@@ -1,134 +1,253 @@
 "use client";
 
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { Button, Card, LiveRegion, StatusBadge } from "@/components/ui";
+import { Bell, CheckCircle2, Clock } from "lucide-react";
+import { useState, useSyncExternalStore } from "react";
+import { showWebNotification } from "@/components/reminders/ReminderNotificationPoller";
+import { Button, Card } from "@/components/ui";
+import {
+  DEFAULT_REMINDER_PREFERENCES,
+  type ReminderPreferences,
+} from "@/lib/reminders/frequency";
 import { isSupabaseEnvConfigured } from "@/lib/supabase/env";
 
 const TIMEZONES = [
+  "Asia/Kolkata",
   "America/Los_Angeles",
   "America/New_York",
   "America/Chicago",
   "Europe/London",
-  "Asia/Kolkata",
   "UTC",
 ];
 
+const TIME_SLOTS: Array<{ key: keyof ReminderPreferences; label: string; hint: string }> = [
+  { key: "morning", label: "Morning dose", hint: "Used for once-daily & morning shorthand (1-0-0)" },
+  { key: "afternoon", label: "Afternoon dose", hint: "Used for three-times-daily & midday shorthand (0-1-0)" },
+  { key: "evening", label: "Evening dose", hint: "Used for twice/three-times-daily & evening shorthand (0-0-1)" },
+  { key: "bedtime", label: "Bedtime dose", hint: "Used for at-bedtime / HS & four-times-daily schedules" },
+];
+
+const emptySubscribe = () => () => {};
+
+function getBrowserPermission(): NotificationPermission | "unsupported" {
+  if (typeof window === "undefined" || !("Notification" in window)) {
+    return "unsupported";
+  }
+  return Notification.permission;
+}
+
 export default function PatientSettingsPage() {
   const supabaseReady = isSupabaseEnvConfigured();
-  const [timeZoneOverride, setTimeZoneOverride] = useState<string | null>(null);
-  const [announcement, setAnnouncement] = useState("");
+  const [timezoneOverride, setTimezoneOverride] = useState<string | null>(null);
+  const [prefsOverride, setPrefsOverride] = useState<ReminderPreferences | null>(null);
+  const [permissionOverride, setPermissionOverride] = useState<
+    NotificationPermission | "unsupported" | null
+  >(null);
+  const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
-  const profileQuery = useQuery<{ timezone: string }>({
-    queryKey: ["patient-settings", supabaseReady],
+  const detectedPermission = useSyncExternalStore(
+    emptySubscribe,
+    getBrowserPermission,
+    () => "default" as const,
+  );
+  const permission = permissionOverride ?? detectedPermission;
+
+  const profileQuery = useQuery({
+    queryKey: ["patient-settings"],
     enabled: supabaseReady,
     queryFn: async () => {
-      const res = await fetch("/api/patient/settings", { cache: "no-store" });
-      if (!res.ok) return { timezone: "America/Los_Angeles" };
-      return (await res.json()) as { timezone: string };
+      const res = await fetch("/api/patient/settings");
+      if (!res.ok) throw new Error("Failed to load settings");
+      return (await res.json()) as {
+        timezone: string;
+        fullName: string;
+        reminderPreferences?: ReminderPreferences;
+      };
     },
   });
 
-  const timeZone = timeZoneOverride ?? profileQuery.data?.timezone ?? "America/Los_Angeles";
+  const timezone = timezoneOverride ?? profileQuery.data?.timezone ?? "Asia/Kolkata";
+  const prefs =
+    prefsOverride ??
+    profileQuery.data?.reminderPreferences ??
+    DEFAULT_REMINDER_PREFERENCES;
 
   const saveMutation = useMutation({
-    mutationFn: async (tz: string) => {
+    mutationFn: async (payload: {
+      timezone: string;
+      reminderPreferences: ReminderPreferences;
+    }) => {
       const res = await fetch("/api/patient/settings", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ timezone: tz }),
+        body: JSON.stringify(payload),
       });
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(err.error ?? "Could not save time zone.");
+        throw new Error(err.error ?? "Failed to update settings.");
       }
-      return res.json();
+      return (await res.json()) as { updatedSchedules?: number };
     },
-    onSuccess: () => setAnnouncement("Time zone saved to your profile."),
-    onError: (err) =>
-      setAnnouncement(err instanceof Error ? err.message : "Failed to save."),
+    onSuccess: (data) => {
+      const extra =
+        data.updatedSchedules && data.updatedSchedules > 0
+          ? ` Updated ${data.updatedSchedules} active medication schedule(s).`
+          : "";
+      setSavedMsg(`Saved timezone (${timezone}) and reminder times.${extra}`);
+    },
+    onError: (err: Error) => setSavedMsg(err.message),
   });
 
-  return (
-    <>
-      <LiveRegion message={announcement} />
+  const handleEnableNotifications = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setPermissionOverride("unsupported");
+      return;
+    }
+    const result = await Notification.requestPermission();
+    setPermissionOverride(result);
+    if (result === "granted") {
+      await showWebNotification(
+        "Carefolio notifications enabled",
+        "You will receive Web Notifications when your medication doses are due.",
+        "carefolio-enabled",
+      );
+    }
+  };
 
-      <div className="mx-auto max-w-2xl space-y-6">
-        <div className="space-y-1">
-          <h1 className="text-[20px] font-semibold leading-[28px] text-on-surface">
-            Settings
-          </h1>
-          <p className="text-[14px] text-on-surface-muted">
-            Configure time zone and notification preferences (saved to Supabase profile in Phase 3).
+  const handleTestNotification = async () => {
+    if (permission !== "granted") {
+      await handleEnableNotifications();
+      return;
+    }
+    await showWebNotification(
+      "Test medication reminder",
+      "Amoxicillin 500 mg — Take 1 capsule (sample alert)",
+      "carefolio-test",
+    );
+  };
+
+  return (
+    <div className="max-w-2xl space-y-6">
+      <div>
+        <h1 className="text-[22px] font-semibold leading-[30px] text-on-surface">
+          Settings
+        </h1>
+        <p className="mt-1 text-[14px] text-on-surface-muted">
+          Manage your time zone, daily medication reminder times, and Web Notifications.
+        </p>
+      </div>
+
+      {/* Timezone & Daily Reminder Times */}
+      <Card className="space-y-5 p-5">
+        <div className="space-y-2">
+          <label
+            htmlFor="tz-select"
+            className="block text-[14px] font-semibold text-on-surface"
+          >
+            Time zone (IANA)
+          </label>
+          <p className="text-[12px] text-on-surface-muted">
+            Reminder schedules use your IANA time zone so doses fire at the right local wall-clock time.
           </p>
+          <select
+            id="tz-select"
+            value={timezone}
+            onChange={(e) => setTimezoneOverride(e.target.value)}
+            className="w-full rounded-[8px] border border-outline bg-surface-card px-3 py-2 text-[14px] text-on-surface"
+          >
+            {TIMEZONES.map((tz) => (
+              <option key={tz} value={tz}>
+                {tz}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <Card className="space-y-4 p-5">
-          <div className="flex items-center justify-between border-b border-outline pb-3">
-            <h2 className="text-[15px] font-semibold text-on-surface">
-              Time zone (IANA)
+        <div className="border-t border-outline pt-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <Clock aria-hidden="true" className="h-4 w-4 text-primary" />
+            <h2 className="text-[14px] font-semibold text-on-surface">
+              Default daily reminder times
             </h2>
-            <StatusBadge
-              tone={supabaseReady ? "verified" : "neutral"}
-              label={supabaseReady ? "Live profile" : "Preview only"}
-            />
           </div>
-
-          <div className="space-y-1.5">
-            <label htmlFor="tz-select" className="block text-[13px] font-medium text-on-surface">
-              Preferred reminder time zone
-            </label>
-            <select
-              id="tz-select"
-              value={timeZone}
-              onChange={(e) => {
-                setTimeZoneOverride(e.target.value);
-                setAnnouncement(`Selected time zone ${e.target.value}.`);
-              }}
-              className="w-full rounded-[8px] border border-outline bg-surface-card px-3 py-2 text-[14px] text-on-surface"
-            >
-              {TIMEZONES.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
-                </option>
-              ))}
-            </select>
-            <p className="text-[12px] text-on-surface-muted">
-              Used for DST-safe reminder expansion and displaying schedule timestamps.
-            </p>
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12px] text-on-surface-muted">{announcement}</span>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={saveMutation.isPending}
-              onClick={() => {
-                if (supabaseReady) {
-                  saveMutation.mutate(timeZone);
-                } else {
-                  setAnnouncement("Configure Supabase env vars to persist settings.");
-                }
-              }}
-            >
-              {saveMutation.isPending ? "Saving…" : "Save preference"}
-            </Button>
-          </div>
-        </Card>
-
-        <Card className="space-y-2 p-5">
-          <h2 className="text-[15px] font-semibold text-on-surface">
-            About Carefolio
-          </h2>
-          <p className="text-[14px] leading-[20px] text-on-surface-muted">
-            Built with free, open-source software (Next.js, PostgreSQL, OpenCV, PaddleOCR PP-OCRv5 on CPU) — zero hosted LLMs, paid OCR APIs, GPUs, Celery, RabbitMQ, or Redis.
-          </p>
           <p className="text-[12px] text-on-surface-muted">
-            English-language synthetic demo data only. No clinical validation or regulatory compliance is claimed.
+            Saving new times automatically updates your active medication schedules.
           </p>
-        </Card>
-      </div>
-    </>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {TIME_SLOTS.map((slot) => (
+              <div
+                key={slot.key}
+                className="rounded-[10px] border border-outline bg-surface p-3 space-y-1.5"
+              >
+                <label
+                  htmlFor={`slot-${slot.key}`}
+                  className="block text-[13px] font-semibold text-on-surface"
+                >
+                  {slot.label}
+                </label>
+                <input
+                  id={`slot-${slot.key}`}
+                  type="time"
+                  value={prefs[slot.key]}
+                  onChange={(e) =>
+                    setPrefsOverride({ ...prefs, [slot.key]: e.target.value })
+                  }
+                  className="w-full rounded-[8px] border border-outline bg-surface-card px-3 py-1.5 text-[14px] tabular-nums text-on-surface"
+                />
+                <p className="text-[11px] text-on-surface-muted">{slot.hint}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            variant="primary"
+            disabled={saveMutation.isPending}
+            onClick={() => {
+              if (!supabaseReady) {
+                setSavedMsg("Preview mode: configure Supabase env to persist settings.");
+                return;
+              }
+              saveMutation.mutate({ timezone, reminderPreferences: prefs });
+            }}
+          >
+            {saveMutation.isPending ? "Saving…" : "Save reminder settings"}
+          </Button>
+          {savedMsg && (
+            <span className="inline-flex items-center gap-1.5 text-[13px] text-on-surface">
+              <CheckCircle2 aria-hidden="true" className="h-4 w-4 text-primary" />
+              {savedMsg}
+            </span>
+          )}
+        </div>
+      </Card>
+
+      {/* Web Notifications */}
+      <Card className="space-y-3 p-5">
+        <div className="flex items-center gap-2">
+          <Bell aria-hidden="true" className="h-4 w-4 text-primary" />
+          <h2 className="text-[14px] font-semibold text-on-surface">
+            Web Notifications
+          </h2>
+        </div>
+        <p className="text-[13px] text-on-surface-muted">
+          Receive browser notifications when your scheduled medication doses are due.
+          Current browser permission:{" "}
+          <span className="font-semibold text-on-surface">{permission}</span>.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          {permission !== "granted" && permission !== "unsupported" && (
+            <Button variant="primary" onClick={() => void handleEnableNotifications()}>
+              Enable Web Notifications
+            </Button>
+          )}
+          <Button variant="secondary" onClick={() => void handleTestNotification()}>
+            Send test notification
+          </Button>
+        </div>
+      </Card>
+    </div>
   );
 }

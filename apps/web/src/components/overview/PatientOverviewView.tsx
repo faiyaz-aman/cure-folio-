@@ -29,6 +29,7 @@ import {
   usePatientOverview,
 } from "@/lib/overview/usePatientOverview";
 import { AttentionPanel } from "./AttentionPanel";
+import { HealthOverviewCard } from "./HealthOverviewCard";
 import { RecentRecordsList } from "./RecentRecordsList";
 import { SummaryMetricRow } from "./SummaryMetricRow";
 import { TodayScheduleTimeline } from "./TodayScheduleTimeline";
@@ -59,23 +60,14 @@ export function PatientOverviewView() {
     !data.interactionAlert &&
     data.recentRecords.length === 0;
 
-  const handleToggleTaken = async (reminder: OverviewReminder) => {
-    const isCurrentlyTaken = Boolean(takenMap[reminder.id]);
-    if (!isCurrentlyTaken && supabaseReady && !reminder.id.startsWith("syn-")) {
-      try {
-        await fetch("/api/patient/reminders", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ reminderInstanceId: reminder.id }),
-        });
-      } catch {
-        // Keep UI responsive and surface announcement
-      }
-    }
+  const handleToggleTaken = (reminder: OverviewReminder) => {
+    const isCurrentlyTaken = Boolean(takenMap[reminder.id] ?? reminder.takenAtLabel);
+    const prevValue = takenMap[reminder.id];
 
+    // Optimistic UI update — instant response
     setTakenMap((prev) => {
       const next = { ...prev };
-      if (next[reminder.id]) {
+      if (isCurrentlyTaken) {
         delete next[reminder.id];
         setAnnouncement(`${reminder.medicationLabel} marked not yet recorded.`);
       } else {
@@ -87,6 +79,30 @@ export function PatientOverviewView() {
       }
       return next;
     });
+
+    if (!isCurrentlyTaken && supabaseReady && !reminder.id.startsWith("syn-")) {
+      void fetch("/api/patient/reminders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reminderInstanceId: reminder.id }),
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error("Failed");
+        })
+        .catch(() => {
+          // Roll back if persistence fails
+          setTakenMap((prev) => {
+            const next = { ...prev };
+            if (prevValue !== undefined) {
+              next[reminder.id] = prevValue;
+            } else {
+              delete next[reminder.id];
+            }
+            return next;
+          });
+          setAnnouncement(`Could not save intake for ${reminder.medicationLabel}.`);
+        });
+    }
   };
 
   const scrollToSchedule = () => {
@@ -225,6 +241,8 @@ export function PatientOverviewView() {
                 router.push("/patient/appointments" as Route)
               }
             />
+
+            <HealthOverviewCard previewMode={previewMode} />
 
             <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
               <div

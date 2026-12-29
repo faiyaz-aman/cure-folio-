@@ -15,6 +15,7 @@ import {
 import type { Route } from "next";
 import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
+import { ReminderNotificationPoller } from "@/components/reminders/ReminderNotificationPoller";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isSupabaseEnvConfigured } from "@/lib/supabase/env";
 import { AppShell, type NavItem } from "./AppShell";
@@ -153,6 +154,7 @@ export function PatientShell({
       mobilePrimaryIds={["overview", "prescriptions", "appointments"]}
       headerRight={headerRight}
     >
+      <ReminderNotificationPoller />
       {children}
     </AppShell>
   );

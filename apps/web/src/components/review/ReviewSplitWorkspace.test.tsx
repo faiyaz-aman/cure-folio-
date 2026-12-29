@@ -15,7 +15,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 describe("ReviewSplitWorkspace clinical safety", () => {
-  it("prevents patient role from seeing clinician approve/activate action", () => {
+  it("allows patient role to save and activate reminders directly", () => {
     render(
       <ReviewSplitWorkspace
         record={SYNTHETIC_REVIEWS["rx-4092"]!}
@@ -25,7 +25,7 @@ describe("ReviewSplitWorkspace clinical safety", () => {
     );
 
     expect(
-      screen.getByRole("button", { name: "Save patient-reported draft" }),
+      screen.getByRole("button", { name: "Save & activate reminders" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /Approve & activate reminders/i }),

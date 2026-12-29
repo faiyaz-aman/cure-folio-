@@ -73,7 +73,14 @@ export async function expandReminderSchedule(
 
   const start = new Date(`${sched.starts_on}T00:00:00Z`);
   const endLimit = sched.ends_on ? new Date(`${sched.ends_on}T00:00:00Z`) : null;
-  let inserted = 0;
+  const rows: Array<{
+    schedule_id: string;
+    patient_id: string;
+    org_id: string;
+    local_occurrence_key: string;
+    due_at: string;
+    status: "pending";
+  }> = [];
 
   for (let i = 0; i < horizonDays; i++) {
     const day = new Date(start.getTime() + i * 86_400_000);
@@ -85,22 +92,24 @@ export async function expandReminderSchedule(
       const dueUtc = computeDueUtcForLocalTime(dayStr, hhmm, sched.timezone);
       const occKey = `${dayStr}T${hhmm}:00`;
 
-      const { error } = await admin.from("reminder_instances").upsert(
-        {
-          schedule_id: sched.id,
-          patient_id: sched.patient_id,
-          org_id: sched.org_id,
-          local_occurrence_key: occKey,
-          due_at: dueUtc.toISOString(),
-          status: "pending",
-        },
-        { onConflict: "schedule_id,local_occurrence_key", ignoreDuplicates: true },
-      );
-      if (!error) inserted += 1;
+      rows.push({
+        schedule_id: sched.id,
+        patient_id: sched.patient_id,
+        org_id: sched.org_id,
+        local_occurrence_key: occKey,
+        due_at: dueUtc.toISOString(),
+        status: "pending",
+      });
     }
   }
 
-  return inserted;
+  if (rows.length === 0) return 0;
+
+  const { error } = await admin
+    .from("reminder_instances")
+    .upsert(rows, { onConflict: "schedule_id,local_occurrence_key", ignoreDuplicates: true });
+
+  return error ? 0 : rows.length;
 }
 
 /**

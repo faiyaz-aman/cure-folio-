@@ -25,7 +25,7 @@ describe("medicationDraftSchema clinical safety invariants", () => {
     expect(parsed.success).toBe(true);
   });
 
-  it("blocks activating reminders for an unverified medication", () => {
+  it("allows activating reminders for a patient-verified non-PRN medication", () => {
     const parsed = medicationDraftSchema.safeParse({
       medicationName: "Metformin",
       strengthValue: "500",
@@ -42,7 +42,7 @@ describe("medicationDraftSchema clinical safety invariants", () => {
       activeForReminders: true,
     });
 
-    expect(parsed.success).toBe(false);
+    expect(parsed.success).toBe(true);
   });
 
   it("blocks converting as-needed (PRN) instructions into active fixed-time reminders", () => {

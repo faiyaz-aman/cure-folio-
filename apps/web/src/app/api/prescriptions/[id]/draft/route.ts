@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { dispatchDueReminders, expandReminderSchedule } from "@/lib/reminders/dispatcher";
+import {
+  normalizeReminderPreferences,
+  resolveTimesFromFrequency,
+} from "@/lib/reminders/frequency";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -23,11 +28,8 @@ const patchDraftSchema = z.object({
 });
 
 /**
- * Patient draft & medicine-name verification endpoint.
- * - Saves verified medicine names directly wrt the prescription (`prescriptions.verified_medicine_names`)
- *   and links each medication row to `prescription_id`.
- * - Preserves safety boundary: patient verification sets `source_type = 'patient_reported'`
- *   and `verification_state = 'unverified'` (`active_for_reminders = false` until clinician approves).
+ * Patient verification & direct reminder activation endpoint.
+ * Batches DB writes and schedule expansions in parallel for fast response times.
  */
 export async function PATCH(
   request: Request,
@@ -66,75 +68,143 @@ export async function PATCH(
     );
   }
 
-  const { data: rx } = await supabase
-    .from("prescriptions")
-    .select("id, org_id")
-    .eq("id", id)
-    .maybeSingle();
+  const [{ data: rx }, { data: profileRow }] = await Promise.all([
+    supabase
+      .from("prescriptions")
+      .select("id, org_id, patient_id")
+      .eq("id", id)
+      .maybeSingle(),
+    admin
+      .from("profiles")
+      .select("timezone, reminder_preferences")
+      .eq("id", user.id)
+      .maybeSingle(),
+  ]);
 
   if (!rx) {
     return NextResponse.json({ error: "Forbidden or not found" }, { status: 403 });
   }
 
+  const patientTimezone = profileRow?.timezone || "UTC";
+  const prefs = normalizeReminderPreferences(profileRow?.reminder_preferences);
   const verifiedAt = new Date().toISOString();
-  const verifiedNames: string[] = [];
+  const verifiedNames = parsed.data.medications.map((m) => m.medicationName);
+  const medIds = parsed.data.medications.map((m) => m.id);
 
-  for (const med of parsed.data.medications) {
-    verifiedNames.push(med.medicationName);
+  // 1. Update all medication rows & fetch existing active schedules in parallel
+  const [medUpdates, { data: existingSchedules }] = await Promise.all([
+    Promise.all(
+      parsed.data.medications.map((med) =>
+        supabase
+          .from("medications")
+          .update({
+            medication_name: med.medicationName,
+            strength_value: med.strengthValue,
+            strength_unit: med.strengthUnit,
+            dose_value: med.doseValue,
+            dose_unit: med.doseUnit,
+            route: med.route,
+            frequency: med.frequency,
+            duration_text: med.durationText,
+            original_directions: med.originalDirections,
+            is_prn: med.isPrn,
+            flagged_fields: [],
+            source_type: "patient_reported",
+            verification_state: "unverified",
+            active_for_reminders: !med.isPrn,
+            author_user_id: user.id,
+            ...(parsed.data.confirm ? { patient_verified_at: verifiedAt } : {}),
+          })
+          .eq("id", med.id)
+          .eq("prescription_id", id),
+      ),
+    ),
+    admin
+      .from("reminder_schedules")
+      .select("id")
+      .in("medication_id", medIds)
+      .eq("status", "active"),
+  ]);
 
-    const { error: updErr } = await supabase
-      .from("medications")
-      .update({
-        medication_name: med.medicationName,
-        strength_value: med.strengthValue,
-        strength_unit: med.strengthUnit,
-        dose_value: med.doseValue,
-        dose_unit: med.doseUnit,
-        route: med.route,
-        frequency: med.frequency,
-        duration_text: med.durationText,
-        original_directions: med.originalDirections,
-        is_prn: med.isPrn,
-        flagged_fields: [],
-        source_type: "patient_reported",
-        verification_state: "unverified",
-        active_for_reminders: false,
-        author_user_id: user.id,
-        ...(parsed.data.confirm ? { patient_verified_at: verifiedAt } : {}),
-      })
-      .eq("id", med.id)
-      .eq("prescription_id", id);
-
-    if (updErr) {
-      return NextResponse.json({ error: updErr.message }, { status: 403 });
-    }
+  const firstErr = medUpdates.find((r) => r.error)?.error;
+  if (firstErr) {
+    return NextResponse.json({ error: firstErr.message }, { status: 403 });
   }
 
-  // Persist verified medicine names directly wrt the prescription
-  await admin
-    .from("prescriptions")
-    .update({
-      verified_medicine_names: verifiedNames,
-      source_type: "patient_reported",
+  // 2. Supersede old schedules in parallel & batch-insert new schedules
+  const schedulesToInsert = parsed.data.medications
+    .filter((med) => !med.isPrn)
+    .map((med) => {
+      const localTimes = resolveTimesFromFrequency(med.frequency, med.isPrn, prefs);
+      return localTimes.length > 0
+        ? {
+            patient_id: rx.patient_id,
+            org_id: rx.org_id,
+            medication_id: med.id,
+            timezone: patientTimezone,
+            local_times: localTimes.map((t) => `${t}:00`),
+            status: "active",
+            created_by: user.id,
+          }
+        : null;
     })
-    .eq("id", id);
+    .filter((s): s is NonNullable<typeof s> => s !== null);
 
-  await admin.from("audit_logs").insert({
-    org_id: rx.org_id,
-    actor_user_id: user.id,
-    actor_role: "patient",
-    action: parsed.data.confirm
-      ? "PATIENT_VERIFIED_MEDICINES"
-      : "PATIENT_DRAFT_SAVED",
-    target_type: "prescription",
-    target_id: id,
-    outcome: "allowed",
-    metadata: { verified_count: verifiedNames.length },
-  });
+  const oldIds = (existingSchedules ?? []).map((s) => s.id);
+  const [, insertedSchedulesRes] = await Promise.all([
+    oldIds.length > 0
+      ? Promise.all([
+          ...oldIds.map((schedId) =>
+            admin.rpc("supersede_pending_reminders", { p_schedule_id: schedId }),
+          ),
+          admin
+            .from("reminder_schedules")
+            .update({ status: "superseded" })
+            .in("id", oldIds),
+        ])
+      : Promise.resolve(null),
+    schedulesToInsert.length > 0
+      ? admin.from("reminder_schedules").insert(schedulesToInsert).select("id")
+      : Promise.resolve({ data: [] as Array<{ id: string }> }),
+  ]);
+
+  const newScheds = insertedSchedulesRes.data ?? [];
+
+  // 3. Expand all new schedules in parallel & update prescription + audit log in parallel
+  const [expandedCounts] = await Promise.all([
+    Promise.all(newScheds.map((s) => expandReminderSchedule(s.id))),
+    admin
+      .from("prescriptions")
+      .update({
+        verified_medicine_names: verifiedNames,
+        source_type: "patient_reported",
+        status: "approved",
+      })
+      .eq("id", id),
+    admin.from("audit_logs").insert({
+      org_id: rx.org_id,
+      actor_user_id: user.id,
+      actor_role: "patient",
+      action: "PATIENT_VERIFIED_AND_SCHEDULED_REMINDERS",
+      target_type: "prescription",
+      target_id: id,
+      outcome: "allowed",
+      metadata: {
+        verified_count: verifiedNames.length,
+        reminders_activated: newScheds.length,
+      },
+    }),
+  ]);
+
+  const scheduledInstances = expandedCounts.reduce((a, b) => a + b, 0);
+
+  // Fire due check in background without delaying the HTTP response
+  void dispatchDueReminders(20).catch(() => null);
 
   return NextResponse.json({
     saved: true,
     verifiedMedicineNames: verifiedNames,
-    verificationState: "unverified",
+    remindersActivated: newScheds.length,
+    scheduledInstances,
   });
 }

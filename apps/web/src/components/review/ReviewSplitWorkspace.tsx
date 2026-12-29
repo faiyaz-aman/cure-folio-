@@ -125,13 +125,13 @@ export function ReviewSplitWorkspace({
       prev.map((m) => ({
         ...m,
         sourceType: "patient_reported",
-        verificationState: "unverified",
-        activeForReminders: false,
+        activeForReminders: !m.isPrn,
       })),
     );
+    const activeCount = meds.filter((m) => !m.isPrn).length;
     const msg = supabaseReady
-      ? `Verified and saved ${meds.map((m) => m.medicationName).filter(Boolean).join(", ")} under ${record.referenceCode}.`
-      : "Saved as patient-reported draft (preview only — Supabase persistence connects when env is set). Reminders stay inactive until a clinician verifies.";
+      ? `Saved ${meds.map((m) => m.medicationName).filter(Boolean).join(", ")} under ${record.referenceCode} and activated ${activeCount} reminder schedule(s).`
+      : "Saved patient report & scheduled reminders (preview mode — connect Supabase to persist).";
     setSavedNotice(msg);
     setAnnouncement(msg);
   };
@@ -720,12 +720,12 @@ export function ReviewSplitWorkspace({
             <p className="text-[13px] font-semibold text-on-surface">
               {mode === "clinician"
                 ? "Clinician verification & reminder activation"
-                : "Patient-reported draft"}
+                : "Save patient report & activate reminders"}
             </p>
             <p className="text-[12px] text-on-surface-muted">
               {mode === "clinician"
                 ? "Approving marks verified records clinician_verified and activates reminders for non-PRN items only."
-                : "Patients cannot activate scanned medications for reminders. Save a draft for clinical review."}
+                : "Saving stores verified medicines in your health record and schedules Web Notification reminders for non-PRN items using your Settings times."}
             </p>
           </div>
 
@@ -733,7 +733,7 @@ export function ReviewSplitWorkspace({
             {mode === "patient" ? (
               <Button variant="primary" onClick={handleSavePatientDraft} disabled={saving}>
                 <UserPen aria-hidden="true" className="h-4 w-4" />
-                <span>{saving ? "Saving…" : "Save patient-reported draft"}</span>
+                <span>{saving ? "Saving…" : "Save & activate reminders"}</span>
               </Button>
             ) : (
               <Button

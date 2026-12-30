@@ -39,18 +39,33 @@ export async function POST() {
   await expandActiveReminderSchedules(7, patient.id).catch(() => null);
   await dispatchDueReminders(50, { patientId: patient.id }).catch(() => null);
 
-  // Return reminders sent within the last 5 minutes for browser notification delivery
+  // Return reminders delivered within the last 5 minutes for browser notification display.
+  // reminder_instances has no sent_at column; delivery timestamps live on reminder_deliveries.
   const windowStart = new Date(Date.now() - 5 * 60 * 1000).toISOString();
-  const { data: rows } = await admin
-    .from("reminder_instances")
-    .select(
-      "id, due_at, sent_at, reminder_schedules(medications(medication_name, dose_value, dose_unit, strength_value, strength_unit))",
-    )
+  const { data: recentDeliveries } = await admin
+    .from("reminder_deliveries")
+    .select("reminder_instance_id, delivered_at")
     .eq("patient_id", patient.id)
-    .eq("status", "sent")
-    .gte("sent_at", windowStart)
-    .order("due_at", { ascending: false })
+    .eq("channel", "in_app")
+    .gte("delivered_at", windowStart)
+    .order("delivered_at", { ascending: false })
     .limit(10);
+
+  const instanceIds = Array.from(
+    new Set(
+      (recentDeliveries ?? []).map((d) => d.reminder_instance_id as string),
+    ),
+  );
+
+  const { data: rows } =
+    instanceIds.length > 0
+      ? await admin
+          .from("reminder_instances")
+          .select(
+            "id, due_at, reminder_schedules(medications(medication_name, dose_value, dose_unit, strength_value, strength_unit))",
+          )
+          .in("id", instanceIds)
+      : { data: [] as Array<Record<string, unknown>> };
 
   const reminders = (rows ?? []).map((row) => {
     const sched = Array.isArray(row.reminder_schedules)

@@ -56,7 +56,9 @@ export async function fetchVapidPublicKey(): Promise<string> {
 
 export async function getExistingPushSubscription(): Promise<PushSubscription | null> {
   if (!isPushSupported()) return null;
-  const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+  const reg =
+    (await navigator.serviceWorker.getRegistration().catch(() => undefined)) ??
+    (await navigator.serviceWorker.getRegistration("/").catch(() => undefined));
   if (!reg) return null;
   return reg.pushManager.getSubscription();
 }
@@ -137,7 +139,9 @@ export async function disableWebPush(): Promise<void> {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
     return;
   }
-  const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+  const reg =
+    (await navigator.serviceWorker.getRegistration().catch(() => undefined)) ??
+    (await navigator.serviceWorker.getRegistration("/").catch(() => undefined));
   const subscription = await reg?.pushManager.getSubscription();
   if (!subscription) return;
 

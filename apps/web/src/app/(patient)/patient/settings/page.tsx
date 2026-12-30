@@ -310,6 +310,12 @@ export default function PatientSettingsPage() {
             Send test notification
           </Button>
         </div>
+        <p className="text-[12px] text-on-surface-muted">
+          If no Windows notification appears, check Windows Settings → System →
+          Notifications (and Focus Assist / Do Not Disturb) plus Chrome/Edge site
+          permissions. Due reminders also appear as an in-app banner whenever
+          Carefolio is open.
+        </p>
       </Card>
     </div>
   );

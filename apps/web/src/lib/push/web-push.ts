@@ -7,6 +7,8 @@ import { getVapidPublicKey, isWebPushConfigured } from "./config";
 export interface GenericPushPayload {
   title: string;
   body: string;
+  /** Optional notification tag (e.g. reminder instance UUID) so same-time doses do not replace each other. */
+  tag?: string;
 }
 
 /**

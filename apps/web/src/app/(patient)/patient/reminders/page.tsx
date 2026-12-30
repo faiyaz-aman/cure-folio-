@@ -82,6 +82,7 @@ export default function PatientRemindersPage() {
 
   const query = useQuery<ReminderDeliveryRow[]>({
     queryKey: ["patient-reminders-deliveries", mode, supabaseReady],
+    refetchInterval: supabaseReady && mode === "synthetic" ? 30_000 : false,
     queryFn: async () => {
       if (!supabaseReady || mode !== "synthetic") {
         return SYNTHETIC_DELIVERIES;

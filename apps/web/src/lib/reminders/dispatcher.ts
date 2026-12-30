@@ -65,8 +65,32 @@ function getLocalDateKey(now: Date, timeZone: string): string {
 }
 
 /**
+ * Determine the first local date that should be expanded for a schedule.
+ *
+ * Always clamp to the patient's local "today": the database default for
+ * `starts_on` is `current_date` in UTC, which is still "yesterday" for patients
+ * in time zones ahead of UTC (e.g. Asia/Kolkata after midnight). Expanding from
+ * that stale UTC date creates already-overdue occurrences and causes a backlog
+ * of stale reminders to fire immediately when a medication is saved.
+ */
+export function resolveReminderExpansionStartDate(
+  startsOn: string,
+  timeZone: string,
+  fromDate: string | undefined,
+  now: Date = new Date(),
+): string {
+  let startDateStr = startsOn;
+  const localToday = getLocalDateKey(now, timeZone || "UTC");
+  if (localToday > startDateStr) startDateStr = localToday;
+  if (fromDate && fromDate > startDateStr) startDateStr = fromDate;
+  return startDateStr;
+}
+
+/**
  * Expands an active reminder_schedule into idempotent UTC reminder_instances
- * for `horizonDays` days starting at `fromDate` (YYYY-MM-DD, default schedule starts_on).
+ * for `horizonDays` days starting at the patient's local today (or `fromDate`
+ * when it is later). Occurrences already in the past are skipped so creating or
+ * editing a schedule never backfills and dispatches stale doses.
  * Replaces the deleted Python worker's expand_reminders job.
  */
 export async function expandReminderSchedule(
@@ -87,10 +111,13 @@ export async function expandReminderSchedule(
     return 0;
   }
 
-  let startDateStr = sched.starts_on as string;
-  if (fromDate && fromDate > startDateStr) {
-    startDateStr = fromDate;
-  }
+  const now = new Date();
+  const startDateStr = resolveReminderExpansionStartDate(
+    sched.starts_on as string,
+    (sched.timezone as string) || "UTC",
+    fromDate,
+    now,
+  );
   const start = new Date(`${startDateStr}T00:00:00Z`);
   const endLimit = sched.ends_on ? new Date(`${sched.ends_on}T00:00:00Z`) : null;
   const rows: Array<{
@@ -101,6 +128,9 @@ export async function expandReminderSchedule(
     due_at: string;
     status: "pending";
   }> = [];
+  // Allow a tiny grace window for a just-saved schedule to catch the current
+  // minute, but never enqueue occurrences that are already significantly past.
+  const pastCutoffMs = now.getTime() - 60_000;
 
   for (let i = 0; i < horizonDays; i++) {
     const day = new Date(start.getTime() + i * 86_400_000);
@@ -110,6 +140,7 @@ export async function expandReminderSchedule(
     for (const rawTime of sched.local_times as string[]) {
       const hhmm = rawTime.slice(0, 5);
       const dueUtc = computeDueUtcForLocalTime(dayStr, hhmm, sched.timezone);
+      if (dueUtc.getTime() < pastCutoffMs) continue;
       const occKey = `${dayStr}T${hhmm}:00`;
 
       rows.push({
@@ -171,6 +202,9 @@ export async function expandActiveReminderSchedules(
   return { schedules: schedules.length, generated };
 }
 
+/** Pending reminders overdue by more than this are marked superseded instead of flooding the user. */
+export const REMINDER_DISPATCH_GRACE_MINUTES = 15;
+
 /**
  * Claims due pending reminders and writes immutable, deduplicated delivery records.
  * Optionally scoped to a single patient (used by the open-portal browser poller).
@@ -186,12 +220,32 @@ export async function dispatchDueReminders(
   const admin = createSupabaseAdminClient();
   if (!admin) return { claimed: 0, delivered: 0 };
 
-  const nowIso = new Date().toISOString();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const staleCutoffIso = new Date(
+    now.getTime() - REMINDER_DISPATCH_GRACE_MINUTES * 60_000,
+  ).toISOString();
+
+  // Do not send old overdue doses if cron/poller was offline or a schedule was
+  // created in a way that backfilled past occurrences. Mark them superseded.
+  let staleQuery = admin
+    .from("reminder_instances")
+    .update({ status: "superseded", superseded_at: nowIso })
+    .eq("status", "pending")
+    .lt("due_at", staleCutoffIso);
+  if (options?.patientId) {
+    staleQuery = staleQuery.eq("patient_id", options.patientId);
+  }
+  await staleQuery;
 
   let dueQuery = admin
     .from("reminder_instances")
-    .select("id, patient_id, org_id")
+    .select(
+      "id, patient_id, org_id, due_at, reminder_schedules!inner(status, medications(is_active, prescription_id))",
+    )
     .eq("status", "pending")
+    .eq("reminder_schedules.status", "active")
+    .gte("due_at", staleCutoffIso)
     .lte("due_at", nowIso)
     .order("due_at", { ascending: true })
     .limit(batchSize);
@@ -199,9 +253,35 @@ export async function dispatchDueReminders(
     dueQuery = dueQuery.eq("patient_id", options.patientId);
   }
 
-  const { data: dueRows, error } = await dueQuery;
+  const { data: rawDueRows, error } = await dueQuery;
 
-  if (error || !dueRows || dueRows.length === 0) {
+  if (error || !rawDueRows || rawDueRows.length === 0) {
+    return { claimed: 0, delivered: 0 };
+  }
+
+  // Defensive filter: never dispatch reminders whose medication was deleted or
+  // whose schedule was superseded between expansion and dispatch.
+  const dueRows = rawDueRows.filter((row) => {
+    const schedRaw = (row as { reminder_schedules?: unknown }).reminder_schedules;
+    const sched = (Array.isArray(schedRaw) ? schedRaw[0] : schedRaw) as
+      | {
+          status?: string;
+          medications?: unknown;
+        }
+      | null
+      | undefined;
+    if (!sched || sched.status !== "active") return false;
+
+    const medRaw = sched.medications;
+    const med = (Array.isArray(medRaw) ? medRaw[0] : medRaw) as
+      | { is_active?: boolean; prescription_id?: string | null }
+      | null
+      | undefined;
+    if (med && (med.is_active === false || !med.prescription_id)) return false;
+    return true;
+  });
+
+  if (dueRows.length === 0) {
     return { claimed: 0, delivered: 0 };
   }
 
@@ -254,6 +334,7 @@ export async function dispatchDueReminders(
         const push = await sendWebPushToUser(userId, {
           title: "Carefolio",
           body: GENERIC_LOCKSCREEN_TEXT,
+          tag: `reminder-${row.id}`,
         });
         if (push.sent > 0) {
           await admin.from("reminder_deliveries").upsert(

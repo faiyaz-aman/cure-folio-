@@ -57,5 +57,6 @@ export function usePatientOverview(mode: OverviewPreviewMode) {
     },
     retry: false,
     staleTime: supabaseReady ? 15_000 : Infinity,
+    refetchInterval: supabaseReady ? 30_000 : false,
   });
 }

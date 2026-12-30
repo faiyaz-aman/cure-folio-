@@ -539,7 +539,7 @@ All findings above except Strava implementation were addressed:
 9. **Web Push wired (no Strava):** server uses `web-push` + VAPID to send generic lock-screen payloads and writes `reminder_deliveries.channel='web_push'` rows when delivered; `/patient/reminders` subscribes/unsubscribes browsers via `/api/push/subscribe` (POST/DELETE). Migration 008 restricts health provider checks to `google_fit`.
 10. **PHI-capable AI path:** shared `createGeminiClient()` supports Vertex AI (`GEMINI_USE_VERTEX_AI=true`, `GOOGLE_CLOUD_PROJECT/LOCATION`) for BAA deployments; consumer `GEMINI_API_KEY` remains the default for synthetic demos.
 11. **Interaction checks persisted:** `/api/interactions/check` writes every evaluated outcome to `interaction_checks`, so the overview's latest-check badge reflects live evaluations.
-12. **Cron committed:** `apps/web/vercel.json` schedules `/api/cron/reminders` (every minute) and `/api/cron/ocr` (every 5 minutes); README documents the `CRON_SECRET` auth and Supabase `pg_cron` equivalent.
+12. **Cron scheduled:** Supabase Cron (`pg_cron` + `pg_net`, available on Free/Hobby) calls `/api/cron/reminders` every minute and `/api/cron/ocr` every 5 minutes with `Authorization: Bearer <CRON_SECRET>`; Vercel Hobby does not permit sub-daily Vercel Cron jobs, so `vercel.json` crons are only an option on Vercel Pro. README documents the setup.
 
 ---
 

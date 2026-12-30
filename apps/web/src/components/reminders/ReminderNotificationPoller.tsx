@@ -45,6 +45,33 @@ function markSeen(id: string) {
  * back to the Notification constructor. Returns true if a notification was
  * accepted by the browser.
  */
+function playReminderChime() {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [587.33, 880].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + i * 0.16);
+      gain.gain.setValueAtTime(0.001, now + i * 0.16);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + i * 0.16 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.16 + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.16);
+      osc.stop(now + i * 0.16 + 0.36);
+    });
+  } catch {
+    // ignore if browser blocks autoplay audio before user gesture
+  }
+}
+
 export async function showWebNotification(
   title: string,
   body: string,
@@ -52,6 +79,7 @@ export async function showWebNotification(
 ): Promise<boolean> {
   if (typeof window === "undefined" || !("Notification" in window)) return false;
   if (Notification.permission !== "granted") return false;
+  playReminderChime();
 
   const notificationTag = tag ?? "carefolio-reminder";
   const options: NotificationOptions = {

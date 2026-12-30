@@ -2,18 +2,11 @@ import "server-only";
 
 import { sendNotification, setVapidDetails } from "web-push";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { getVapidPublicKey, isWebPushConfigured } from "./config";
 
 export interface GenericPushPayload {
   title: string;
   body: string;
-}
-
-export function isWebPushConfigured(): boolean {
-  return Boolean(
-    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY &&
-      process.env.VAPID_PRIVATE_KEY &&
-      process.env.VAPID_SUBJECT,
-  );
 }
 
 /**
@@ -39,9 +32,9 @@ export async function sendWebPushToUser(
   }
 
   setVapidDetails(
-    process.env.VAPID_SUBJECT!,
-    process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY!,
-    process.env.VAPID_PRIVATE_KEY!,
+    process.env.VAPID_SUBJECT!.trim(),
+    getVapidPublicKey(),
+    process.env.VAPID_PRIVATE_KEY!.trim(),
   );
 
   let sent = 0;

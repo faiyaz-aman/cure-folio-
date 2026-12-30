@@ -1,10 +1,15 @@
 "use client";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, CheckCircle2, Clock } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { showWebNotification } from "@/components/reminders/ReminderNotificationPoller";
 import { Button, Card } from "@/components/ui";
+import {
+  enableWebPush,
+  getBrowserNotificationPermission,
+  isWebPushEnabledInThisBrowser,
+} from "@/lib/push/client";
 import {
   DEFAULT_REMINDER_PREFERENCES,
   type ReminderPreferences,
@@ -29,28 +34,45 @@ const TIME_SLOTS: Array<{ key: keyof ReminderPreferences; label: string; hint: s
 
 const emptySubscribe = () => () => {};
 
-function getBrowserPermission(): NotificationPermission | "unsupported" {
-  if (typeof window === "undefined" || !("Notification" in window)) {
-    return "unsupported";
-  }
-  return Notification.permission;
-}
-
 export default function PatientSettingsPage() {
   const supabaseReady = isSupabaseEnvConfigured();
+  const queryClient = useQueryClient();
   const [timezoneOverride, setTimezoneOverride] = useState<string | null>(null);
   const [prefsOverride, setPrefsOverride] = useState<ReminderPreferences | null>(null);
   const [permissionOverride, setPermissionOverride] = useState<
     NotificationPermission | "unsupported" | null
   >(null);
+  const [pushSubscribed, setPushSubscribed] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   const detectedPermission = useSyncExternalStore(
     emptySubscribe,
-    getBrowserPermission,
+    getBrowserNotificationPermission,
     () => "default" as const,
   );
   const permission = permissionOverride ?? detectedPermission;
+
+  // Keep permission + Web Push subscription state in sync when returning to
+  // this tab or navigating back to the page.
+  useEffect(() => {
+    let cancelled = false;
+    const sync = async () => {
+      setPermissionOverride(getBrowserNotificationPermission());
+      const enabled = supabaseReady
+        ? await isWebPushEnabledInThisBrowser().catch(() => false)
+        : false;
+      if (!cancelled) setPushSubscribed(enabled);
+    };
+    void sync();
+    const onFocus = () => void sync();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [supabaseReady]);
 
   const profileQuery = useQuery({
     queryKey: ["patient-settings"],
@@ -94,6 +116,13 @@ export default function PatientSettingsPage() {
           ? ` Updated ${data.updatedSchedules} active medication schedule(s).`
           : "";
       setSavedMsg(`Saved timezone (${timezone}) and reminder times.${extra}`);
+      // Cached overview data would otherwise keep showing old reminder times.
+      void queryClient.invalidateQueries({ queryKey: ["patient-overview"] });
+      void queryClient.invalidateQueries({ queryKey: ["patient-settings"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["patient-reminders-deliveries"],
+      });
+      void queryClient.invalidateQueries({ queryKey: ["patient-timeline"] });
     },
     onError: (err: Error) => setSavedMsg(err.message),
   });
@@ -103,22 +132,42 @@ export default function PatientSettingsPage() {
       setPermissionOverride("unsupported");
       return;
     }
-    const result = await Notification.requestPermission();
-    setPermissionOverride(result);
-    if (result === "granted") {
-      await showWebNotification(
-        "Carefolio notifications enabled",
-        "You will receive Web Notifications when your medication doses are due.",
-        "carefolio-enabled",
-      );
+
+    if (supabaseReady) {
+      try {
+        await enableWebPush();
+        setPushSubscribed(true);
+        setPermissionOverride(getBrowserNotificationPermission());
+      } catch (err) {
+        setPermissionOverride(getBrowserNotificationPermission());
+        setPushSubscribed(
+          await isWebPushEnabledInThisBrowser().catch(() => false),
+        );
+        setSavedMsg(
+          err instanceof Error
+            ? err.message
+            : "Could not enable Web Push notifications.",
+        );
+        return;
+      }
+    } else {
+      const result = await Notification.requestPermission();
+      setPermissionOverride(result);
+      if (result !== "granted") return;
     }
+
+    await showWebNotification(
+      "Carefolio notifications enabled",
+      "You will receive Web Notifications when your medication doses are due.",
+      "carefolio-enabled",
+    );
   };
 
   const handleTestNotification = async () => {
-    if (permission !== "granted") {
+    if (getBrowserNotificationPermission() !== "granted") {
       await handleEnableNotifications();
-      return;
     }
+    if (getBrowserNotificationPermission() !== "granted") return;
     await showWebNotification(
       "Test medication reminder",
       "Amoxicillin 500 mg — Take 1 capsule (sample alert)",
@@ -236,13 +285,27 @@ export default function PatientSettingsPage() {
           Receive browser notifications when your scheduled medication doses are due.
           Current browser permission:{" "}
           <span className="font-semibold text-on-surface">{permission}</span>.
+          {supabaseReady && (
+            <>
+              {" "}
+              Web Push subscription:{" "}
+              <span className="font-semibold text-on-surface">
+                {pushSubscribed ? "active" : "not active"}
+              </span>
+              .
+            </>
+          )}
         </p>
         <div className="flex flex-wrap items-center gap-2">
-          {permission !== "granted" && permission !== "unsupported" && (
-            <Button variant="primary" onClick={() => void handleEnableNotifications()}>
-              Enable Web Notifications
-            </Button>
-          )}
+          {permission !== "unsupported" &&
+            (permission !== "granted" || (supabaseReady && !pushSubscribed)) && (
+              <Button
+                variant="primary"
+                onClick={() => void handleEnableNotifications()}
+              >
+                Enable Web Notifications
+              </Button>
+            )}
           <Button variant="secondary" onClick={() => void handleTestNotification()}>
             Send test notification
           </Button>

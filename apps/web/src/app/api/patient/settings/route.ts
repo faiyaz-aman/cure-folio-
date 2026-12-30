@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { expandReminderSchedule } from "@/lib/reminders/dispatcher";
+import { expandActiveReminderSchedules } from "@/lib/reminders/dispatcher";
 import {
   normalizeReminderPreferences,
   reminderPreferencesSchema,
@@ -92,7 +92,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
 
-  // Re-expand active reminder schedules if reminder times or timezone changed
+  // Rebuild active reminder schedules/instances when times or timezone changed.
   let updatedSchedules = 0;
   if (admin) {
     const { data: patient } = await admin
@@ -104,39 +104,55 @@ export async function PATCH(request: Request) {
     if (patient?.id) {
       const { data: schedules } = await admin
         .from("reminder_schedules")
-        .select("id, medications(frequency, is_prn)")
+        .select("id, medication_id, medications(frequency, is_prn)")
         .eq("patient_id", patient.id)
         .eq("status", "active");
 
-      const tasks = (schedules ?? [])
-        .map((sched) => {
+      const activeSchedules = schedules ?? [];
+
+      await Promise.all(
+        activeSchedules.map((sched) => {
           const medRel = Array.isArray(sched.medications)
             ? sched.medications[0]
             : sched.medications;
-          const frequency = (medRel as { frequency?: string | null } | null)?.frequency ?? null;
-          const isPrn = Boolean((medRel as { is_prn?: boolean } | null)?.is_prn);
-          const localTimes = resolveTimesFromFrequency(frequency, isPrn, nextPrefs);
-          if (localTimes.length === 0) return null;
+          const frequency =
+            (medRel as { frequency?: string | null } | null)?.frequency ?? null;
+          const isPrn = Boolean(
+            (medRel as { is_prn?: boolean } | null)?.is_prn,
+          );
+          const localTimes = sched.medication_id
+            ? resolveTimesFromFrequency(frequency, isPrn, nextPrefs)
+            : [];
 
-          return (async () => {
-            await Promise.all([
-              admin
-                .from("reminder_schedules")
-                .update({
-                  timezone: parsed.data.timezone,
-                  local_times: localTimes.map((t) => `${t}:00`),
-                })
-                .eq("id", sched.id),
-              admin.rpc("supersede_pending_reminders", { p_schedule_id: sched.id }),
-            ]);
-            await expandReminderSchedule(sched.id);
-            return 1;
-          })();
-        })
-        .filter((t): t is Promise<number> => t !== null);
+          const scheduleUpdate = {
+            timezone: parsed.data.timezone,
+            ...(localTimes.length > 0
+              ? { local_times: localTimes.map((t) => `${t}:00`) }
+              : {}),
+          };
 
-      const results = await Promise.all(tasks);
-      updatedSchedules = results.length;
+          return Promise.all([
+            admin
+              .from("reminder_schedules")
+              .update(scheduleUpdate)
+              .eq("id", sched.id),
+            // Pending/superseded instances have no deliveries yet. Delete them so
+            // expansion can recreate them with the new local times/timezone
+            // instead of being skipped by the occurrence-key unique constraint.
+            admin
+              .from("reminder_instances")
+              .delete()
+              .eq("schedule_id", sched.id)
+              .in("status", ["pending", "superseded"]),
+          ]);
+        }),
+      );
+
+      // Expand from each schedule's local "today" for the next 7 days. Using the
+      // schedule's starts_on date here would generate only already-past dates
+      // for older schedules, leaving the dashboard unchanged.
+      await expandActiveReminderSchedules(7, patient.id);
+      updatedSchedules = activeSchedules.length;
     }
   }
 

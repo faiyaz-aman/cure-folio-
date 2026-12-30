@@ -2,20 +2,17 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { BellRing } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertBanner, Button, Card, PreviewStrip, SkeletonRow, StatePanel, StatusBadge, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui";
 import { SYNTHETIC_DELIVERIES } from "@/lib/portal/synthetic-data";
 import type { PortalPreviewMode, ReminderDeliveryRow } from "@/lib/portal/types";
+import {
+  disableWebPush,
+  enableWebPush,
+  isPushSupported,
+  isWebPushEnabledInThisBrowser,
+} from "@/lib/push/client";
 import { isSupabaseEnvConfigured } from "@/lib/supabase/env";
-
-function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const raw = window.atob(base64);
-  const output = new Uint8Array(new ArrayBuffer(raw.length));
-  for (let i = 0; i < raw.length; i++) output[i] = raw.charCodeAt(i);
-  return output;
-}
 
 export default function PatientRemindersPage() {
   const [mode, setMode] = useState<PortalPreviewMode>("synthetic");
@@ -23,7 +20,32 @@ export default function PatientRemindersPage() {
   const [pushBusy, setPushBusy] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
   const supabaseReady = isSupabaseEnvConfigured();
-  const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
+
+  // Restore the real subscription state after reload/navigation and re-check
+  // when the patient returns to the tab, instead of resetting the button.
+  useEffect(() => {
+    if (!supabaseReady || !isPushSupported()) return;
+    let cancelled = false;
+
+    const sync = async () => {
+      try {
+        const enabled = await isWebPushEnabledInThisBrowser();
+        if (!cancelled) setPushEnabled(enabled);
+      } catch {
+        // ignore sync failures; the button still works on explicit click
+      }
+    };
+
+    void sync();
+    const onFocus = () => void sync();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [supabaseReady]);
 
   const handleTogglePush = async () => {
     setPushError(null);
@@ -33,12 +55,7 @@ export default function PatientRemindersPage() {
       return;
     }
 
-    if (
-      typeof window === "undefined" ||
-      !("serviceWorker" in navigator) ||
-      !("PushManager" in window) ||
-      !("Notification" in window)
-    ) {
+    if (!isPushSupported()) {
       setPushError("This browser does not support Web Push notifications.");
       return;
     }
@@ -46,50 +63,18 @@ export default function PatientRemindersPage() {
     setPushBusy(true);
     try {
       if (pushEnabled) {
-        const reg = await navigator.serviceWorker.getRegistration("/sw.js");
-        const sub = await reg?.pushManager.getSubscription();
-        if (sub) {
-          await fetch("/api/push/subscribe", {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ endpoint: sub.endpoint }),
-          });
-          await sub.unsubscribe();
-        }
+        await disableWebPush();
         setPushEnabled(false);
       } else {
-        if (!vapidPublicKey) {
-          setPushError("Web Push is not configured (NEXT_PUBLIC_VAPID_PUBLIC_KEY missing).");
-          return;
-        }
-        const permission = await Notification.requestPermission();
-        if (permission !== "granted") {
-          setPushError("Notification permission was denied.");
-          return;
-        }
-        await navigator.serviceWorker.register("/sw.js");
-        const reg = await navigator.serviceWorker.ready;
-        const existing = await reg.pushManager.getSubscription();
-        const subscription =
-          existing ??
-          (await reg.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
-          }));
-        const res = await fetch("/api/push/subscribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(subscription.toJSON()),
-        });
-        if (!res.ok) {
-          const err = (await res.json().catch(() => ({}))) as { error?: string };
-          setPushError(err.error ?? "Failed to register push subscription.");
-          return;
-        }
+        await enableWebPush();
         setPushEnabled(true);
       }
-    } catch {
-      setPushError("Could not update Web Push subscription.");
+    } catch (err) {
+      setPushError(
+        err instanceof Error ? err.message : "Could not update Web Push subscription.",
+      );
+      // Re-sync so the UI reflects what actually happened (e.g. permission denied).
+      setPushEnabled(await isWebPushEnabledInThisBrowser().catch(() => false));
     } finally {
       setPushBusy(false);
     }

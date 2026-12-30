@@ -79,6 +79,7 @@ export async function GET(request: Request) {
     .select("id, medication_name, catalog_drug_id, verification_state, source_type")
     .eq("patient_id", patientId)
     .eq("is_active", true)
+    .not("prescription_id", "is", null)
     .or(
       "verification_state.eq.clinician_verified,and(verification_state.eq.unverified,source_type.eq.patient_reported)",
     );

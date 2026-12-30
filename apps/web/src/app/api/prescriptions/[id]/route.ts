@@ -123,21 +123,40 @@ export async function DELETE(
     }
   }
 
-  // Delete scanned medicines (if any have immutable delivery history, unlink & deactivate them)
-  const [medDelRes, ocrDelRes] = await Promise.all([
-    admin.from("medications").delete().eq("prescription_id", id),
+  // Delete each scanned medicine. A medication referenced by immutable reminder
+  // delivery history cannot be hard-deleted (ON DELETE RESTRICT), so soft-delete
+  // it instead: unlink it from the prescription and mark it inactive so it is
+  // excluded from the dashboard, timeline, passport, assistant, and interaction checks.
+  const medCleanupErrors = await Promise.all(
+    medIds.map(async (medId) => {
+      const { error: deleteErr } = await admin
+        .from("medications")
+        .delete()
+        .eq("id", medId);
+      if (!deleteErr) return null;
+
+      const { error: softDeleteErr } = await admin
+        .from("medications")
+        .update({
+          is_active: false,
+          active_for_reminders: false,
+          prescription_id: null,
+        })
+        .eq("id", medId);
+      return softDeleteErr ? softDeleteErr.message : null;
+    }),
+  );
+  const medCleanupError = medCleanupErrors.find((message) => message);
+  if (medCleanupError) {
+    return NextResponse.json({ error: medCleanupError }, { status: 500 });
+  }
+
+  const [ocrDelRes] = await Promise.all([
     admin.from("ocr_results").delete().eq("prescription_id", id),
     rx.storage_path
       ? admin.storage.from(STORAGE_BUCKET_SCANS).remove([rx.storage_path])
       : Promise.resolve(null),
   ]);
-
-  if (medDelRes.error) {
-    await admin
-      .from("medications")
-      .update({ prescription_id: null, active_for_reminders: false })
-      .eq("prescription_id", id);
-  }
   if (ocrDelRes.error) {
     return NextResponse.json({ error: ocrDelRes.error.message }, { status: 500 });
   }

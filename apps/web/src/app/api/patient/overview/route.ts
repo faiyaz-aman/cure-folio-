@@ -101,7 +101,7 @@ export async function GET() {
     supabase
       .from("reminder_instances")
       .select(
-        "id, due_at, status, schedule_id, local_occurrence_key, reminder_schedules!inner(status, timezone, local_times, medications(medication_name, strength_value, strength_unit, dose_value, dose_unit, frequency, original_directions, verification_state))",
+        "id, due_at, status, schedule_id, local_occurrence_key, reminder_schedules!inner(status, timezone, local_times, medications(medication_name, strength_value, strength_unit, dose_value, dose_unit, frequency, original_directions, verification_state, is_active, prescription_id))",
       )
       .eq("patient_id", patient.id)
       .in("status", ["pending", "claimed", "sent"])
@@ -142,6 +142,8 @@ export async function GET() {
       .from("medications")
       .select("id, medication_name, strength_value, strength_unit, source_type, verification_state, created_at")
       .eq("patient_id", patient.id)
+      .eq("is_active", true)
+      .not("prescription_id", "is", null)
       .order("created_at", { ascending: false })
       .limit(5),
   ]);
@@ -171,6 +173,15 @@ export async function GET() {
         ? inst.reminder_schedules[0]
         : inst.reminder_schedules;
       if (!sched || sched.status !== "active") return false;
+
+      const medRaw = sched.medications;
+      const med = Array.isArray(medRaw) ? medRaw[0] : medRaw;
+      if (
+        med &&
+        (med.is_active === false || !med.prescription_id)
+      ) {
+        return false;
+      }
 
       // Ignore historical occurrences whose time was replaced when settings
       // changed (e.g. an already-sent 02:33 row after moving to 03:09).

@@ -146,6 +146,8 @@ export async function GET(
           )
           .in("id", medIds)
           .eq("patient_id", share.patient_id)
+          .eq("is_active", true)
+          .not("prescription_id", "is", null)
       : Promise.resolve({ data: [] }),
   ]);
 

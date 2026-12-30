@@ -167,6 +167,8 @@ export async function POST(request: Request) {
         "id, medication_name, strength_value, strength_unit, dose_value, dose_unit, route, frequency, duration_text, original_directions, is_prn, active_for_reminders",
       )
       .eq("patient_id", patient.id)
+      .eq("is_active", true)
+      .not("prescription_id", "is", null)
       .order("created_at", { ascending: false })
       .limit(25),
     supabase

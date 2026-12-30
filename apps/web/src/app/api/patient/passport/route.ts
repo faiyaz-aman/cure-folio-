@@ -45,6 +45,7 @@ export async function GET() {
       .select(
         "id, prescription_id, medication_name, strength_value, strength_unit, dose_value, dose_unit, frequency, duration_text, source_type, verification_state, patient_verified_at, created_at",
       )
+      .eq("is_active", true)
       .not("prescription_id", "is", null)
       .order("created_at", { ascending: false })
       .limit(50),

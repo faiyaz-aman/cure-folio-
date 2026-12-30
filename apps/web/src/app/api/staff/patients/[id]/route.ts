@@ -45,6 +45,8 @@ export async function GET(
           "id, medication_name, strength_value, strength_unit, dose_value, dose_unit, frequency, source_type, verification_state, active_for_reminders, created_at",
         )
         .eq("patient_id", id)
+        .eq("is_active", true)
+        .not("prescription_id", "is", null)
         .order("created_at", { ascending: false }),
       supabase
         .from("prescriptions")

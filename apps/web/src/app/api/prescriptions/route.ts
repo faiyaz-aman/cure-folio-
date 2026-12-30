@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { validateAndStripPrescriptionImage, ImageValidationError } from "@/lib/image/sanitize";
-import { processPrescriptionWithGemini } from "@/lib/ocr/process-prescription";
+import { enqueuePrescriptionOcr, processPrescriptionJobById } from "@/lib/ocr/queue";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { STORAGE_BUCKET_SCANS } from "@/lib/supabase/env";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+
+export const maxDuration = 60;
 
 export async function GET() {
   const supabase = await createSupabaseServerClient();
@@ -138,15 +140,29 @@ export async function POST(request: Request) {
     );
   }
 
-  // Run Gemini 2.5 Flash Vision OCR directly on the server (no background Python worker)
-  const ocrResult = await processPrescriptionWithGemini({
-    prescriptionId,
-    patientId: patientProfile.id,
-    orgId: patientProfile.home_org_id,
-    storagePath,
-    mimeType: sanitized.mimeType,
-    imageBuffer: sanitized.buffer,
+  const jobId = await enqueuePrescriptionOcr({
+    prescription_id: prescriptionId,
+    patient_id: patientProfile.id,
+    org_id: patientProfile.home_org_id,
+    storage_path: storagePath,
+    mime_type: sanitized.mimeType,
+    uploaded_by: user.id,
   });
+
+  if (!jobId) {
+    await admin
+      .from("prescriptions")
+      .update({
+        status: "failed",
+        failure_code: "OCR_QUEUE_FAILED",
+        failure_detail: { code: "OCR_QUEUE_FAILED", message: "Could not enqueue OCR job." },
+      })
+      .eq("id", prescriptionId);
+    return NextResponse.json(
+      { error: "Could not enqueue OCR job. Please retry from the prescription page." },
+      { status: 500 },
+    );
+  }
 
   await admin.from("audit_logs").insert({
     org_id: patientProfile.home_org_id,
@@ -159,18 +175,26 @@ export async function POST(request: Request) {
     metadata: {
       mime_type: sanitized.mimeType,
       byte_size: sanitized.byteSize,
-      ocr_status: ocrResult.status,
+      queued_job_id: jobId,
     },
+  });
+
+  // Run Gemini Vision OCR after the HTTP response; cron /api/cron/ocr recovers
+  // any job that did not finish (request interrupted, timeout, expired lease).
+  after(async () => {
+    try {
+      await processPrescriptionJobById(jobId);
+    } catch {
+      // Job remains claimed/queued; the OCR cron recovery will retry it.
+    }
   });
 
   return NextResponse.json(
     {
-      prescription: {
-        ...insertedRx,
-        status: ocrResult.status,
-      },
-      ocrResult,
+      prescription: insertedRx,
+      queued: true,
+      jobId,
     },
-    { status: 201 },
+    { status: 202 },
   );
 }

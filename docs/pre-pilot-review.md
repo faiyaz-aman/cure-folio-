@@ -7,13 +7,13 @@ Before any pilot involving real patients, clinicians, or clinics, all items belo
 ---
 
 ## 1. Clinical Safety & Human-in-the-Loop Controls
-- [ ] **OCR Accuracy Thresholds:** Evaluate PaddleOCR PP-OCRv5 + deterministic direction parsing against a representative corpus of real clinic prescriptions (printed and handwritten), reporting exact field accuracy and unresolved rates separately.
+- [ ] **OCR Accuracy Thresholds:** Evaluate the configured Gemini/Vertex Vision OCR + deterministic direction parsing and confidence-tiering against a representative corpus of real clinic prescriptions (printed and handwritten), reporting exact field accuracy and unresolved rates separately.
 - [ ] **Strength vs. Dose Verification:** Confirm UI & clinical workflow prevent strength (`500 mg`) from being confused with prescribed dose (`1 tablet`) across all dosage forms (liquids, inhalers, multi-ingredient drugs).
 - [ ] **PRN & Taper Safety:** Verify `is_prn` and complex tapering/titration regimens cannot be converted into fixed-time reminders.
 - [ ] **Interaction Rule Governance:** Replace synthetic demo rules with a clinically curated, licensed/vetted drug-interaction dataset with documented review dates, ownership, and coverage boundaries. Maintain non-directive wording (never advise starting, stopping, or changing a medication).
 
 ## 2. Privacy, Security & Access Control
-- [ ] **BAA / Infrastructure Compliance:** Deploy Postgres, Auth, Storage, and the Python worker only on infrastructure covered by appropriate Business Associate Agreements (BAAs) / Data Processing Agreements.
+- [ ] **BAA / Infrastructure Compliance:** Deploy Postgres, Auth, Storage, and the Next.js server/cron runtime only on infrastructure covered by appropriate Business Associate Agreements (BAAs) / Data Processing Agreements, and use Vertex AI (`GEMINI_USE_VERTEX_AI=true`) or a BAA-covered Gemini configuration for real PHI.
 - [ ] **RLS & Storage Penetration Testing:** Execute `supabase test db` and external security testing verifying cross-patient, cross-organization, `scheduler` clinical-denial, and direct Storage access denial.
 - [ ] **Signed URL TTL & Auditing:** Review signed-URL expiration (default 60s), audit-log retention, tamper-evidence, and access anomaly alerting.
 - [ ] **PHI-Free Logs & Caches:** Audit all application logs, crash reporters, analytics, and `public/sw.js` push payloads to confirm zero PHI leakage.

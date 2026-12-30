@@ -39,7 +39,8 @@ export interface ReviewSplitWorkspaceProps {
  * - Desktop: side-by-side synthetic scan canvas with interactive bounding boxes + editable clinical fields.
  * - Mobile: effortless Radix Tabs toggle between Scan Image and Fields.
  * - Enforces strength ≠ prescribed dose, missing fields left blank & flagged, fuzzy matching suggests only,
- *   PRN instructions NEVER converted to fixed reminder times, and clinician-only activation for reminders.
+ *   PRN instructions NEVER converted to fixed reminder times. Patients may save patient-reported drafts and
+ *   self-activate non-PRN reminders (kept distinct from clinician verification); clinicians approve as verified.
  */
 export function ReviewSplitWorkspace({
   record,
@@ -130,8 +131,8 @@ export function ReviewSplitWorkspace({
     );
     const activeCount = meds.filter((m) => !m.isPrn).length;
     const msg = supabaseReady
-      ? `Saved ${meds.map((m) => m.medicationName).filter(Boolean).join(", ")} under ${record.referenceCode} and activated ${activeCount} reminder schedule(s).`
-      : "Saved patient report & scheduled reminders (preview mode — connect Supabase to persist).";
+      ? `Saved ${meds.map((m) => m.medicationName).filter(Boolean).join(", ")} as patient-reported under ${record.referenceCode} and activated ${activeCount} non-PRN reminder schedule(s).`
+      : "Saved patient-reported draft & scheduled reminders (preview mode — connect Supabase to persist).";
     setSavedNotice(msg);
     setAnnouncement(msg);
   };

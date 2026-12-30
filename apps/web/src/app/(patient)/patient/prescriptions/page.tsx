@@ -1,7 +1,7 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, ScanLine } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, ScanLine, Trash2 } from "lucide-react";
 import type { Route } from "next";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -29,8 +29,26 @@ function statusTone(status: string) {
 
 export default function PatientPrescriptionsPage() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [mode, setMode] = useState<PortalPreviewMode>("synthetic");
   const supabaseReady = isSupabaseEnvConfigured();
+
+  const deleteMutation = useMutation({
+    mutationFn: async (rxId: string) => {
+      const res = await fetch(`/api/prescriptions/${rxId}`, { method: "DELETE" });
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error ?? "Failed to delete prescription.");
+      }
+      return res.json();
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["patient-prescriptions"] });
+      void queryClient.invalidateQueries({ queryKey: ["patient-overview"] });
+      void queryClient.invalidateQueries({ queryKey: ["patient-passport"] });
+      void queryClient.invalidateQueries({ queryKey: ["patient-timeline"] });
+    },
+  });
 
   const query = useQuery<PrescriptionListItem[]>({
     queryKey: ["patient-prescriptions", mode, supabaseReady],
@@ -185,7 +203,10 @@ export default function PatientPrescriptionsPage() {
                 </thead>
                 <tbody className="divide-y divide-outline">
                   {rows.map((rx) => {
-                    const badge = statusTone(rx.status);
+                    const badge =
+                      rx.status === "approved" && rx.sourceType === "patient_reported"
+                        ? { tone: "patient_reported" as const, label: "Patient-confirmed" }
+                        : statusTone(rx.status);
                     return (
                       <tr key={rx.id} className="hover:bg-surface/60">
                         <td className="px-4 py-3.5">
@@ -212,7 +233,9 @@ export default function PatientPrescriptionsPage() {
                             label={
                               rx.verificationState === "clinician_verified"
                                 ? "Clinician-verified"
-                                : "Unverified draft"
+                                : rx.sourceType === "patient_reported"
+                                  ? "Patient-reported"
+                                  : "Unverified draft"
                             }
                           />
                         </td>
@@ -220,16 +243,37 @@ export default function PatientPrescriptionsPage() {
                           {rx.uploadedAtLabel}
                         </td>
                         <td className="px-4 py-3.5 text-right">
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            onClick={() =>
-                              router.push(`/patient/prescriptions/${rx.id}/review` as Route)
-                            }
-                          >
-                            <span>{rx.status === "failed" ? "Inspect" : "Open"}</span>
-                            <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                router.push(`/patient/prescriptions/${rx.id}/review` as Route)
+                              }
+                            >
+                              <span>{rx.status === "failed" ? "Inspect" : "Open"}</span>
+                              <ArrowRight aria-hidden="true" className="h-3.5 w-3.5" />
+                            </Button>
+                            {supabaseReady && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={deleteMutation.isPending}
+                                aria-label={`Delete ${rx.referenceCode}`}
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      `Delete ${rx.referenceCode} and all of its scanned medicines?`,
+                                    )
+                                  ) {
+                                    deleteMutation.mutate(rx.id);
+                                  }
+                                }}
+                              >
+                                <Trash2 aria-hidden="true" className="h-3.5 w-3.5 text-danger" />
+                              </Button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );

@@ -15,6 +15,7 @@ import {
 import type { Route } from "next";
 import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
+import { PatientAssistantWidget } from "@/components/assistant/PatientAssistantWidget";
 import { ReminderNotificationPoller } from "@/components/reminders/ReminderNotificationPoller";
 import { createSupabaseBrowserClient } from "@/lib/supabase/client";
 import { isSupabaseEnvConfigured } from "@/lib/supabase/env";
@@ -25,6 +26,7 @@ function breadcrumbForPatientPath(pathname: string): string {
   if (pathname.endsWith("/review")) return "Review prescription";
   if (pathname.endsWith("/new")) return "Scan prescription";
   if (pathname.startsWith("/patient/prescriptions")) return "Prescriptions";
+  if (pathname.startsWith("/patient/passport")) return "Health Passport";
   if (pathname.startsWith("/patient/timeline")) return "Timeline";
   if (pathname.startsWith("/patient/interactions")) return "Medication Safety";
   if (pathname.startsWith("/patient/reminders")) return "Reminders";
@@ -81,6 +83,13 @@ export function PatientShell({
       href: "/patient/prescriptions" as Route,
       badgeCount: pendingReviewCount,
       active: pathname.startsWith("/patient/prescriptions"),
+    },
+    {
+      id: "passport",
+      label: "Health Passport",
+      icon: Shield,
+      href: "/patient/passport" as Route,
+      active: pathname.startsWith("/patient/passport"),
     },
     {
       id: "timeline",
@@ -155,6 +164,7 @@ export function PatientShell({
       headerRight={headerRight}
     >
       <ReminderNotificationPoller />
+      <PatientAssistantWidget />
       {children}
     </AppShell>
   );

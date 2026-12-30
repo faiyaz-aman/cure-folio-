@@ -7,8 +7,9 @@ Mobile-first prescription digitization and patient record MVP with a role-scoped
 ## Architecture
 
 - **Web App & Server Processing (`apps/web/`):** Next.js (App Router), TypeScript (strict), Tailwind CSS, Radix UI, TanStack Query, Zod.
-  - **OCR & Parsing:** Direct server-side `@google/genai` (`gemini-2.5-flash`) with Structured Outputs (`responseSchema`) triggered immediately upon upload (`POST /api/prescriptions` and `POST /api/prescriptions/[id]/ocr`).
-  - **Reminders Cron:** `GET`/`POST /api/cron/reminders` protected by `CRON_SECRET` (for Vercel Cron or Supabase `pg_cron`).
+  - **OCR & Parsing:** `POST /api/prescriptions` uploads + enqueues a job in Postgres (`jobs`) and returns `202`; OCR runs after the response via `@google/genai` (`gemini-2.5-flash`, or Vertex AI when `GEMINI_USE_VERTEX_AI=true`) with Structured Outputs (`responseSchema`). `GET`/`POST /api/cron/ocr` recovers stuck/queued jobs (expired leases, interrupted requests). `POST /api/prescriptions/[id]/ocr` enqueues a retry.
+  - **Reminders Cron:** `GET`/`POST /api/cron/reminders` (protected by `Authorization: Bearer <CRON_SECRET>` or `x-cron-secret`) performs the rolling 7-day reminder expansion top-up, dispatches due reminders (in-app + optional generic VAPID Web Push), and is configured in `apps/web/vercel.json`. For Supabase `pg_cron`, call the same endpoint with `pg_net` on a `* * * * *` schedule.
+  - **Role Guards:** `/staff` and `/patient` layouts enforce DB-backed staff vs. patient access server-side (middleware checks session presence); `/` redirects signed-in users to their role home.
 - **Database / Auth / Storage (`supabase/`):** Supabase PostgreSQL, Auth, private Storage bucket (`prescription-scans`), Row-Level Security (RLS), committed SQL migrations.
 
 ## Local Web Commands

@@ -199,7 +199,7 @@ export async function PATCH(
   const scheduledInstances = expandedCounts.reduce((a, b) => a + b, 0);
 
   // Fire due check in background without delaying the HTTP response
-  void dispatchDueReminders(20).catch(() => null);
+  void dispatchDueReminders(20, { patientId: rx.patient_id }).catch(() => null);
 
   return NextResponse.json({
     saved: true,

@@ -1,11 +1,15 @@
 import { NextResponse } from "next/server";
-import { dispatchDueReminders } from "@/lib/reminders/dispatcher";
+import {
+  dispatchDueReminders,
+  expandActiveReminderSchedules,
+} from "@/lib/reminders/dispatcher";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 /**
- * Claims and dispatches due reminders for the signed-in patient's active schedules,
- * returning recently sent reminders so the browser can display a Web Notification.
+ * Claims and dispatches due reminders ONLY for the signed-in patient's active
+ * schedules, returning recently sent reminders so the browser can display a
+ * Web Notification. Global dispatch remains the cron endpoint's responsibility.
  */
 export async function POST() {
   const supabase = await createSupabaseServerClient();
@@ -21,9 +25,6 @@ export async function POST() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  // Run due-reminder claim + dispatch
-  await dispatchDueReminders(50).catch(() => null);
-
   const { data: patient } = await admin
     .from("patient_profiles")
     .select("id")
@@ -33,6 +34,10 @@ export async function POST() {
   if (!patient?.id) {
     return NextResponse.json({ reminders: [] });
   }
+
+  // Scoped top-up + dispatch for this patient only
+  await expandActiveReminderSchedules(7, patient.id).catch(() => null);
+  await dispatchDueReminders(50, { patientId: patient.id }).catch(() => null);
 
   // Return reminders sent within the last 5 minutes for browser notification delivery
   const windowStart = new Date(Date.now() - 5 * 60 * 1000).toISOString();

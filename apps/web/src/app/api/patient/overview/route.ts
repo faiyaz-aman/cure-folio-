@@ -200,7 +200,7 @@ export async function GET() {
           verificationState:
             med?.verification_state === "clinician_verified"
               ? "clinician_verified"
-              : "unverified",
+              : "patient_reported",
           takenAtLabel: takenByInstance.get(inst.id) ?? null,
         };
       }),

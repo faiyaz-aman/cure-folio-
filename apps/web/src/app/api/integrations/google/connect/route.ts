@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import {
   getGoogleHealthAuthUrl,
@@ -25,5 +26,14 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`${origin}/login`);
   }
 
-  return NextResponse.redirect(getGoogleHealthAuthUrl(origin, user.id));
+  const state = randomBytes(24).toString("hex");
+  const response = NextResponse.redirect(getGoogleHealthAuthUrl(origin, state));
+  response.cookies.set("google_oauth_state", state, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/api/integrations/google",
+    maxAge: 600,
+  });
+  return response;
 }

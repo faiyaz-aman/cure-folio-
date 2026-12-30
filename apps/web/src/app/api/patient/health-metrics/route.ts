@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { decryptToken, encryptToken } from "@/lib/crypto/token-cipher";
 import {
   fetchGoogleHealthTodaySummary,
   isGoogleHealthConfigured,
@@ -144,17 +145,23 @@ export async function POST() {
 
   if (conn) {
     try {
-      let accessToken = conn.access_token as string;
+      let accessToken = decryptToken(conn.access_token as string);
+      const refreshToken = conn.refresh_token
+        ? decryptToken(conn.refresh_token as string)
+        : null;
       const isExpired =
         conn.expires_at && new Date(conn.expires_at).getTime() <= Date.now() + 60_000;
 
-      if (isExpired && conn.refresh_token) {
-        const refreshed = await refreshGoogleToken(conn.refresh_token);
+      if (isExpired && refreshToken) {
+        const refreshed = await refreshGoogleToken(refreshToken);
         accessToken = refreshed.access_token;
         await admin
           .from("health_connections")
           .update({
-            access_token: refreshed.access_token,
+            access_token: encryptToken(refreshed.access_token),
+            ...(refreshed.refresh_token
+              ? { refresh_token: encryptToken(refreshed.refresh_token) }
+              : {}),
             expires_at: new Date(
               Date.now() + refreshed.expires_in * 1000,
             ).toISOString(),

@@ -1,4 +1,6 @@
-import { NextResponse } from "next/server";
+import { timingSafeEqual } from "node:crypto";
+import { NextResponse, type NextRequest } from "next/server";
+import { encryptToken } from "@/lib/crypto/token-cipher";
 import {
   exchangeGoogleCode,
   fetchGoogleHealthTodaySummary,
@@ -6,27 +8,58 @@ import {
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
-export async function GET(request: Request) {
+function statesMatch(a: string | undefined, b: string | undefined): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
+function redirectAndClearState(origin: string, path: string) {
+  const response = NextResponse.redirect(`${origin}${path}`);
+  response.cookies.set("google_oauth_state", "", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/api/integrations/google",
+    maxAge: 0,
+  });
+  return response;
+}
+
+export async function GET(request: NextRequest) {
   const url = new URL(request.url);
   const origin = url.origin;
   const code = url.searchParams.get("code");
   const errParam = url.searchParams.get("error");
+  const state = url.searchParams.get("state") ?? undefined;
+  const cookieState = request.cookies.get("google_oauth_state")?.value;
 
   if (errParam || !code) {
-    return NextResponse.redirect(`${origin}/patient?integration_error=google_denied`);
+    return redirectAndClearState(origin, "/patient?integration_error=google_denied");
+  }
+
+  if (!statesMatch(state, cookieState)) {
+    return redirectAndClearState(
+      origin,
+      "/patient?integration_error=google_state_mismatch",
+    );
   }
 
   const supabase = await createSupabaseServerClient();
   const admin = createSupabaseAdminClient();
   if (!supabase || !admin) {
-    return NextResponse.redirect(`${origin}/patient?integration_error=supabase_missing`);
+    return redirectAndClearState(
+      origin,
+      "/patient?integration_error=supabase_missing",
+    );
   }
 
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) {
-    return NextResponse.redirect(`${origin}/login`);
+    return redirectAndClearState(origin, "/login");
   }
 
   try {
@@ -37,8 +70,10 @@ export async function GET(request: Request) {
       {
         user_id: user.id,
         provider: "google_fit",
-        access_token: token.access_token,
-        ...(token.refresh_token ? { refresh_token: token.refresh_token } : {}),
+        access_token: encryptToken(token.access_token),
+        ...(token.refresh_token
+          ? { refresh_token: encryptToken(token.refresh_token) }
+          : {}),
         expires_at: expiresAt,
         scope: token.scope ?? null,
         updated_at: new Date().toISOString(),
@@ -74,10 +109,11 @@ export async function GET(request: Request) {
       { onConflict: "user_id,provider,metric_date" },
     );
 
-    return NextResponse.redirect(`${origin}/patient?connected=google_fit`);
+    return redirectAndClearState(origin, "/patient?connected=google_fit");
   } catch {
-    return NextResponse.redirect(
-      `${origin}/patient?integration_error=google_exchange_failed`,
+    return redirectAndClearState(
+      origin,
+      "/patient?integration_error=google_exchange_failed",
     );
   }
 }

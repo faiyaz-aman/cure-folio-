@@ -1,7 +1,8 @@
 import "server-only";
 
-import { GoogleGenAI, Type, type Schema } from "@google/genai";
+import { Type, type Schema } from "@google/genai";
 import { z } from "zod";
+import { createGeminiClient, isGeminiConfigured } from "@/lib/ai/gemini-client";
 
 export const GEMINI_OCR_MODEL = "gemini-2.5-flash";
 
@@ -235,15 +236,14 @@ export async function extractPrescriptionWithGemini(
   imageBuffer: Buffer,
   mimeType: "image/jpeg" | "image/png",
 ): Promise<GeminiOcrResponse> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
+  if (!isGeminiConfigured()) {
     throw new GeminiOcrError(
       "GEMINI_API_KEY_MISSING",
-      "GEMINI_API_KEY is not configured on the server.",
+      "Gemini is not configured on the server (set GEMINI_API_KEY or GEMINI_USE_VERTEX_AI + GOOGLE_CLOUD_PROJECT).",
     );
   }
 
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = createGeminiClient();
 
   let responseText: string | undefined;
   try {

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { computeDueUtcForLocalTime } from "@/lib/reminders/dispatcher";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 function localDateKey(iso: string, timeZone: string): string {
@@ -12,6 +13,13 @@ function localDateKey(iso: string, timeZone: string): string {
   } catch {
     return iso.slice(0, 10);
   }
+}
+
+function addDaysToDateKey(dateKey: string, days: number): string {
+  const [year, month, day] = dateKey.split("-").map(Number);
+  return new Date(Date.UTC(year!, month! - 1, day! + days))
+    .toISOString()
+    .slice(0, 10);
 }
 
 function formatShortLocalTime(iso: string, timeZone: string): string {
@@ -67,6 +75,21 @@ export async function GET() {
     );
   }
 
+  const timeZone = profile?.timezone || "UTC";
+  const nowIso = new Date().toISOString();
+  const todayKey = localDateKey(nowIso, timeZone);
+  const tomorrowKey = addDaysToDateKey(todayKey, 1);
+  const todayStartIso = computeDueUtcForLocalTime(
+    todayKey,
+    "00:00",
+    timeZone,
+  ).toISOString();
+  const tomorrowStartIso = computeDueUtcForLocalTime(
+    tomorrowKey,
+    "00:00",
+    timeZone,
+  ).toISOString();
+
   const [
     { data: instances },
     { data: intakeEvents },
@@ -78,12 +101,15 @@ export async function GET() {
     supabase
       .from("reminder_instances")
       .select(
-        "id, due_at, status, schedule_id, reminder_schedules(medications(medication_name, strength_value, strength_unit, dose_value, dose_unit, frequency, original_directions, verification_state))",
+        "id, due_at, status, schedule_id, local_occurrence_key, reminder_schedules!inner(status, timezone, local_times, medications(medication_name, strength_value, strength_unit, dose_value, dose_unit, frequency, original_directions, verification_state))",
       )
       .eq("patient_id", patient.id)
       .in("status", ["pending", "claimed", "sent"])
+      .eq("reminder_schedules.status", "active")
+      .gte("due_at", todayStartIso)
+      .lt("due_at", tomorrowStartIso)
       .order("due_at", { ascending: true })
-      .limit(50),
+      .limit(100),
     supabase
       .from("reminder_intake_events")
       .select("reminder_instance_id, recorded_at")
@@ -129,10 +155,6 @@ export async function GET() {
     .slice(0, 2)
     .toUpperCase();
 
-  const timeZone = profile?.timezone || "UTC";
-  const nowIso = new Date().toISOString();
-  const todayKey = localDateKey(nowIso, timeZone);
-
   const takenByInstance = new Map<string, string>();
   for (const ev of intakeEvents ?? []) {
     if (!takenByInstance.has(ev.reminder_instance_id)) {
@@ -143,9 +165,26 @@ export async function GET() {
     }
   }
 
-  const allInstances = [...(instances ?? [])].sort((a, b) =>
-    a.due_at.localeCompare(b.due_at),
-  );
+  const allInstances = [...(instances ?? [])]
+    .filter((inst) => {
+      const sched = Array.isArray(inst.reminder_schedules)
+        ? inst.reminder_schedules[0]
+        : inst.reminder_schedules;
+      if (!sched || sched.status !== "active") return false;
+
+      // Ignore historical occurrences whose time was replaced when settings
+      // changed (e.g. an already-sent 02:33 row after moving to 03:09).
+      const occurrenceKey = String(inst.local_occurrence_key ?? "");
+      const occurrenceTime = occurrenceKey.split("T")[1]?.slice(0, 5) ?? "";
+      const localTimes = Array.isArray(sched.local_times)
+        ? (sched.local_times as unknown[])
+        : [];
+      return localTimes.some(
+        (time) =>
+          typeof time === "string" && time.slice(0, 5) === occurrenceTime,
+      );
+    })
+    .sort((a, b) => a.due_at.localeCompare(b.due_at));
   const todaysInstances = allInstances.filter(
     (inst) => localDateKey(inst.due_at, timeZone) === todayKey,
   );

@@ -3,7 +3,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, CheckCircle2, Clock } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { showWebNotification } from "@/components/reminders/ReminderNotificationPoller";
+import {
+  playReminderChime,
+  showWebNotification,
+  unlockReminderAudio,
+} from "@/components/reminders/ReminderNotificationPoller";
 import { Button, Card } from "@/components/ui";
 import {
   enableWebPush,
@@ -44,6 +48,7 @@ export default function PatientSettingsPage() {
   >(null);
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [testStatus, setTestStatus] = useState<string | null>(null);
 
   const detectedPermission = useSyncExternalStore(
     emptySubscribe,
@@ -132,6 +137,7 @@ export default function PatientSettingsPage() {
       setPermissionOverride("unsupported");
       return;
     }
+    unlockReminderAudio();
 
     if (supabaseReady) {
       try {
@@ -156,22 +162,41 @@ export default function PatientSettingsPage() {
       if (result !== "granted") return;
     }
 
-    await showWebNotification(
+    playReminderChime();
+    const shown = await showWebNotification(
       "Carefolio notifications enabled",
       "You will receive Web Notifications when your medication doses are due.",
       "carefolio-enabled",
     );
+    setTestStatus(
+      shown
+        ? "A test notification was sent. If no Windows popup appears, allow Chrome/Edge in Windows Settings → System → Notifications."
+        : "Browser notification permission is granted, but the browser did not display the notification.",
+    );
   };
 
   const handleTestNotification = async () => {
+    unlockReminderAudio();
+    setTestStatus(null);
     if (getBrowserNotificationPermission() !== "granted") {
       await handleEnableNotifications();
     }
-    if (getBrowserNotificationPermission() !== "granted") return;
-    await showWebNotification(
+    if (getBrowserNotificationPermission() !== "granted") {
+      setTestStatus(
+        "Notifications are not allowed for this site yet. Grant permission in the browser to receive Windows popups.",
+      );
+      return;
+    }
+    playReminderChime();
+    const shown = await showWebNotification(
       "Test medication reminder",
       "Amoxicillin 500 mg — Take 1 capsule (sample alert)",
       "carefolio-test",
+    );
+    setTestStatus(
+      shown
+        ? "Test notification sent. If you heard the chime but no Windows popup appeared, check Windows Settings → System → Notifications (Chrome/Edge) and turn off Focus Assist / Do Not Disturb."
+        : "The browser rejected the notification. Check that notifications are allowed for this site and for Windows.",
     );
   };
 
@@ -310,6 +335,11 @@ export default function PatientSettingsPage() {
             Send test notification
           </Button>
         </div>
+        {testStatus && (
+          <p className="rounded-[8px] border border-outline bg-surface px-3 py-2 text-[12px] leading-5 text-on-surface">
+            {testStatus}
+          </p>
+        )}
         <p className="text-[12px] text-on-surface-muted">
           If no Windows notification appears, check Windows Settings → System →
           Notifications (and Focus Assist / Do Not Disturb) plus Chrome/Edge site

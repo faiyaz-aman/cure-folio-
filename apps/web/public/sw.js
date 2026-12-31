@@ -43,6 +43,7 @@ self.addEventListener("push", (event) => {
       tag,
       renotify: true,
       requireInteraction: true,
+      silent: false,
       timestamp: Date.now(),
       data: { url },
       icon: "/notification-icon.png",

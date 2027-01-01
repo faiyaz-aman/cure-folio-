@@ -1,14 +1,15 @@
-import { randomBytes } from "node:crypto";
 import { Type, type FunctionDeclaration } from "@google/genai";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createGeminiClient, isGeminiConfigured } from "@/lib/ai/gemini-client";
 import { GEMINI_OCR_MODEL } from "@/lib/ocr/gemini";
-import { expandReminderSchedule } from "@/lib/reminders/dispatcher";
 import {
-  normalizeReminderPreferences,
-  resolveTimesFromFrequency,
-} from "@/lib/reminders/frequency";
+  createPassportShareLink,
+  loadPatientContext,
+  markDoseTaken,
+  updateReminderTimes,
+} from "@/lib/patient/assistant-tools";
+import { normalizeReminderPreferences } from "@/lib/reminders/frequency";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -75,6 +76,8 @@ const ASSISTANT_TOOLS: FunctionDeclaration[] = [
   },
 ];
 
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 export async function POST(request: Request) {
   const supabase = await createSupabaseServerClient();
   const admin = createSupabaseAdminClient();
@@ -115,6 +118,14 @@ export async function POST(request: Request) {
     );
   }
 
+  const ctx = await loadPatientContext(user.id);
+  if (!ctx) {
+    return NextResponse.json(
+      { error: "Patient profile not found." },
+      { status: 404 },
+    );
+  }
+
   const [{ data: profile }, { data: patient }] = await Promise.all([
     supabase
       .from("profiles")
@@ -144,7 +155,7 @@ export async function POST(request: Request) {
     day: "2-digit",
   }).format(new Date());
 
-  // Load complete patient context in parallel
+  // Load context for the system prompt (RLS-scoped to the signed-in user).
   const [
     { data: prescriptions },
     { data: medications },
@@ -196,7 +207,9 @@ export async function POST(request: Request) {
       .limit(5),
     supabase
       .from("health_daily_metrics")
-      .select("steps, heart_rate_bpm, calories_kcal, active_minutes, distance_meters, sleep_minutes, metric_date")
+      .select(
+        "steps, heart_rate_bpm, calories_kcal, active_minutes, distance_meters, sleep_minutes, metric_date",
+      )
       .eq("user_id", user.id)
       .eq("metric_date", todayDate)
       .maybeSingle(),
@@ -274,7 +287,6 @@ ${JSON.stringify(patientContext)}`;
     });
   }
 
-  // Execute requested tool calls safely on behalf of the signed-in patient
   const actionsPerformed: string[] = [];
   const functionResponses: Array<{
     name: string;
@@ -285,104 +297,71 @@ ${JSON.stringify(patientContext)}`;
     const args = (call.args ?? {}) as Record<string, unknown>;
 
     if (call.name === "mark_dose_taken") {
-      const targetName =
-        typeof args.medicationName === "string"
-          ? args.medicationName.toLowerCase().trim()
-          : "";
-      const match =
-        patientContext.upcomingReminders.find((r) =>
-          targetName ? r.medicationName.toLowerCase().includes(targetName) : true,
-        ) ?? patientContext.upcomingReminders[0];
-
-      if (!match) {
-        functionResponses.push({
-          name: call.name,
-          response: { ok: false, message: "No scheduled reminders found to mark." },
-        });
-      } else {
-        const { error: intakeErr } = await supabase
-          .from("reminder_intake_events")
-          .insert({
-            reminder_instance_id: match.id,
-            patient_id: patient.id,
-            org_id: patient.home_org_id,
-          });
-        if (intakeErr) {
-          functionResponses.push({
-            name: call.name,
-            response: { ok: false, message: intakeErr.message },
-          });
-        } else {
-          actionsPerformed.push(`Marked ${match.medicationName} as taken`);
-          functionResponses.push({
-            name: call.name,
-            response: {
-              ok: true,
-              medication: match.medicationName,
-              scheduledTime: match.localTime,
-            },
-          });
-        }
-      }
-    } else if (call.name === "update_reminder_times") {
-      const hhmm = /^([01]\d|2[0-3]):[0-5]\d$/;
-      const nextPrefs = {
-        morning:
-          typeof args.morning === "string" && hhmm.test(args.morning)
-            ? args.morning
-            : prefs.morning,
-        afternoon:
-          typeof args.afternoon === "string" && hhmm.test(args.afternoon)
-            ? args.afternoon
-            : prefs.afternoon,
-        evening:
-          typeof args.evening === "string" && hhmm.test(args.evening)
-            ? args.evening
-            : prefs.evening,
-        bedtime:
-          typeof args.bedtime === "string" && hhmm.test(args.bedtime)
-            ? args.bedtime
-            : prefs.bedtime,
-      };
-
-      await supabase
-        .from("profiles")
-        .update({ reminder_preferences: nextPrefs })
-        .eq("id", user.id);
-
-      const { data: schedules } = await admin
-        .from("reminder_schedules")
-        .select("id, medications(frequency, is_prn)")
-        .eq("patient_id", patient.id)
-        .eq("status", "active");
-
-      let updatedCount = 0;
-      await Promise.all(
-        (schedules ?? []).map(async (sched) => {
-          const medRel = Array.isArray(sched.medications)
-            ? sched.medications[0]
-            : sched.medications;
-          const freq = (medRel as { frequency?: string | null } | null)?.frequency ?? null;
-          const isPrn = Boolean((medRel as { is_prn?: boolean } | null)?.is_prn);
-          const localTimes = resolveTimesFromFrequency(freq, isPrn, nextPrefs);
-          if (localTimes.length === 0) return;
-
-          await Promise.all([
-            admin
-              .from("reminder_schedules")
-              .update({ local_times: localTimes.map((t) => `${t}:00`) })
-              .eq("id", sched.id),
-            admin.rpc("supersede_pending_reminders", { p_schedule_id: sched.id }),
-          ]);
-          await expandReminderSchedule(sched.id);
-          updatedCount += 1;
-        }),
+      const query =
+        typeof args.medicationName === "string" && args.medicationName.trim()
+          ? args.medicationName.trim()
+          : undefined;
+      const result = await markDoseTaken(
+        ctx,
+        { query },
+        { channel: "web_assistant" },
       );
-
-      actionsPerformed.push("Updated reminder times");
+      if (result.ok) {
+        const label = result.dose
+          ? `${result.dose.medicationName}${result.dose.strength ? ` ${result.dose.strength}` : ""}`
+          : query ?? "dose";
+        actionsPerformed.push(`Marked ${label} as taken`);
+      }
       functionResponses.push({
         name: call.name,
-        response: { ok: true, reminderSlotTimes: nextPrefs, updatedSchedules: updatedCount },
+        response: {
+          ok: result.ok,
+          message: result.message,
+          ...(result.reason ? { reason: result.reason } : {}),
+          ...(result.dose
+            ? {
+                medication: result.dose.medicationName,
+                scheduledTime: result.dose.localTime,
+              }
+            : {}),
+          ...(result.candidates?.length
+            ? {
+                candidates: result.candidates.map((c) => ({
+                  id: c.instanceId,
+                  medication: c.medicationName,
+                  localTime: c.localTime,
+                })),
+              }
+            : {}),
+        },
+      });
+    } else if (call.name === "update_reminder_times") {
+      const patch: {
+        morning?: string;
+        afternoon?: string;
+        evening?: string;
+        bedtime?: string;
+      } = {};
+      for (const slot of ["morning", "afternoon", "evening", "bedtime"] as const) {
+        const value = args[slot];
+        if (typeof value === "string" && HHMM.test(value)) patch[slot] = value;
+      }
+      const result = await updateReminderTimes(user.id, patch, {
+        channel: "web_assistant",
+      });
+      if (result.ok) actionsPerformed.push("Updated reminder times");
+      functionResponses.push({
+        name: call.name,
+        response: {
+          ok: result.ok,
+          message: result.message,
+          ...(result.reminderPreferences
+            ? { reminderSlotTimes: result.reminderPreferences }
+            : {}),
+          ...(result.updatedSchedules !== undefined
+            ? { updatedSchedules: result.updatedSchedules }
+            : {}),
+        },
       });
     } else if (call.name === "create_passport_share_link") {
       const includeRx = args.includePrescriptions !== false;
@@ -393,56 +372,38 @@ ${JSON.stringify(patientContext)}`;
           ? Math.min(Math.max(args.expiresInHours, 1), 720)
           : 24;
 
-      const selectedPrescriptions = includeRx
-        ? (prescriptions ?? []).map((p) => p.id)
-        : [];
-      const selectedLabReports = includeLabs
-        ? (labReports ?? []).map((l) => l.id)
-        : [];
-      const selectedMedications = includeMeds
-        ? (medications ?? []).map((m) => m.id)
-        : [];
-
-      if (
-        selectedPrescriptions.length +
-          selectedLabReports.length +
-          selectedMedications.length ===
-        0
-      ) {
-        functionResponses.push({
-          name: call.name,
-          response: { ok: false, message: "No records available to share." },
-        });
-      } else {
-        const shareToken = randomBytes(24).toString("hex");
-        const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
-        const { error: shareErr } = await supabase.from("passport_shares").insert({
-          patient_id: patient.id,
-          user_id: user.id,
-          share_token: shareToken,
-          recipient_label:
+      const result = await createPassportShareLink(
+        ctx,
+        {
+          recipientLabel:
             typeof args.recipientLabel === "string" && args.recipientLabel.trim()
               ? args.recipientLabel.trim()
               : "Visiting clinician",
-          selected_prescriptions: selectedPrescriptions,
-          selected_lab_reports: selectedLabReports,
-          selected_medications: selectedMedications,
-          expires_at: expiresAt,
-        });
-        if (shareErr) {
-          functionResponses.push({
-            name: call.name,
-            response: { ok: false, message: shareErr.message },
-          });
-        } else {
-          const sharePath = `/passport/${shareToken}`;
-          actionsPerformed.push(`Created Health Passport share link (${sharePath})`);
-          functionResponses.push({
-            name: call.name,
-            response: { ok: true, sharePath, expiresAt },
-          });
-        }
+          expiresInHours: hours,
+          includePrescriptions: includeRx,
+          includeLabReports: includeLabs,
+          includeMedications: includeMeds,
+        },
+        { channel: "web_assistant" },
+      );
+      if (result.ok && result.shareUrl) {
+        actionsPerformed.push(`Created Health Passport share link (${result.shareUrl})`);
       }
+      functionResponses.push({
+        name: call.name,
+        response: {
+          ok: result.ok,
+          message: result.message,
+          ...(result.sharePath ? { sharePath: result.sharePath } : {}),
+          ...(result.shareUrl ? { shareUrl: result.shareUrl } : {}),
+          ...(result.expiresAt ? { expiresAt: result.expiresAt } : {}),
+        },
+      });
+    } else {
+      functionResponses.push({
+        name: call.name || "unknown_tool",
+        response: { ok: false, message: "Unsupported tool." },
+      });
     }
   }
 

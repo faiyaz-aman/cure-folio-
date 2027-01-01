@@ -2,6 +2,10 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import {
+  notifyPrescriptionOcrCompleted,
+  notifyPrescriptionOcrFailed,
+} from "@/lib/whatsapp/notifications";
 import { processPrescriptionWithGemini } from "./process-prescription";
 
 export interface OcrJobPayload {
@@ -81,6 +85,15 @@ async function executeClaimedJob(
 
   if (result.status !== "failed") {
     await admin.rpc("complete_job", { p_job_id: job.id, p_worker_id: workerId });
+    // WhatsApp notification is best-effort and never breaks OCR.
+    try {
+      await notifyPrescriptionOcrCompleted(payload.prescription_id);
+    } catch (err) {
+      console.error("[whatsapp] OCR completion notification failed", {
+        prescriptionId: payload.prescription_id,
+        error: err instanceof Error ? err.message : "unknown",
+      });
+    }
     return;
   }
 
@@ -97,6 +110,26 @@ async function executeClaimedJob(
         .from("prescriptions")
         .update({ status: "queued", failure_code: null, failure_detail: null })
         .eq("id", payload.prescription_id);
+    } else if (nextStatus === "dead_letter") {
+      await admin
+        .from("prescriptions")
+        .update({
+          status: "failed",
+          failure_code: code,
+          failure_detail: {
+            code,
+            message: result.failureMessage ?? "OCR processing failed.",
+          },
+        })
+        .eq("id", payload.prescription_id);
+      try {
+        await notifyPrescriptionOcrFailed(payload.prescription_id, code);
+      } catch (err) {
+        console.error("[whatsapp] OCR failure notification failed", {
+          prescriptionId: payload.prescription_id,
+          error: err instanceof Error ? err.message : "unknown",
+        });
+      }
     }
     return;
   }
@@ -112,6 +145,14 @@ async function executeClaimedJob(
     })
     .eq("id", job.id)
     .eq("worker_id", workerId);
+  try {
+    await notifyPrescriptionOcrFailed(payload.prescription_id, code);
+  } catch (err) {
+    console.error("[whatsapp] OCR failure notification failed", {
+      prescriptionId: payload.prescription_id,
+      error: err instanceof Error ? err.message : "unknown",
+    });
+  }
 }
 
 /**

@@ -39,6 +39,14 @@ export default function PatientHelpPage() {
               Only an authorized clinical reviewer can mark a scanned medication clinician-verified and activate reminders. As-needed (PRN) instructions are never converted into fixed dose times.
             </p>
           </div>
+          <div className="p-5 space-y-1">
+            <h2 className="text-[14px] font-semibold text-on-surface">
+              WhatsApp connection &amp; privacy
+            </h2>
+            <p className="text-[13px] leading-[19px] text-on-surface-muted">
+              WhatsApp is optional. Linking requires a single-use 6-digit code generated while signed in (Settings → WhatsApp) and sent from your own number as <code>START &lt;code&gt;</code>. You consent to Carefolio processing the messages and images you send so it can reply, update your records, and create reminders. Message text, media references, and outbound payloads are pruned after the configured retention window (30–90 days, default 60). Reply <code>STOP</code> to opt out immediately, or disconnect in Settings to revoke access; only <code>START</code> re-enables messages. Each reply is generated in response to your message inside the WhatsApp 24-hour service window, and Carefolio never sends paid promotional templates. Do not use WhatsApp for emergencies.
+            </p>
+          </div>
         </Card>
       </div>
   );

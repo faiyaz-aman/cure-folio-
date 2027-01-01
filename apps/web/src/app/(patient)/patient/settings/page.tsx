@@ -8,6 +8,7 @@ import {
   showWebNotification,
   unlockReminderAudio,
 } from "@/components/reminders/ReminderNotificationPoller";
+import { WhatsAppConnectCard } from "@/components/settings/WhatsAppConnectCard";
 import { Button, Card } from "@/components/ui";
 import {
   enableWebPush,
@@ -207,7 +208,7 @@ export default function PatientSettingsPage() {
           Settings
         </h1>
         <p className="mt-1 text-[14px] text-on-surface-muted">
-          Manage your time zone, daily medication reminder times, and Web Notifications.
+          Manage your time zone, daily medication reminder times, Web Notifications, and WhatsApp connection.
         </p>
       </div>
 
@@ -347,6 +348,9 @@ export default function PatientSettingsPage() {
           Carefolio is open.
         </p>
       </Card>
+
+      {/* WhatsApp */}
+      <WhatsAppConnectCard />
     </div>
   );
 }

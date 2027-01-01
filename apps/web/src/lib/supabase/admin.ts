@@ -25,3 +25,7 @@ export function createSupabaseAdminClient() {
     },
   });
 }
+
+export type SupabaseAdminClient = NonNullable<
+  ReturnType<typeof createSupabaseAdminClient>
+>;

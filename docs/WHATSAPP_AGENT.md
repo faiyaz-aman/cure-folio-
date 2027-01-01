@@ -3,7 +3,7 @@
 **Status:** Planned (reference document for implementation)
 **Scope:** 1:1 WhatsApp chat with the Carefolio bot (no WhatsApp group required)
 **Cost target:** Build and pilot on free tiers only
-**Last updated:** January 2026
+**Last updated:** January 2027
 
 ---
 
